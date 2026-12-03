@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/errs"
@@ -46,14 +47,22 @@ func (a *Adapter) Location(*manifest.Implementation) adapter.Location { return a
 func (a *Adapter) Capabilities() []adapter.Capability {
 	return []adapter.Capability{
 		{Adapter: "starlark", Type: manifest.ImplExpression, Language: Language, Location: adapter.LocalGo, Available: true, Detail: "go.starlark.net (in-process, sandboxed)"},
-		{Adapter: "starlark", Type: manifest.ImplScript, Language: Language, Location: adapter.LocalGo, Available: true, Detail: "go.starlark.net (in-process, sandboxed)"},
+		{Adapter: "starlark", Type: manifest.ImplScript, Language: Language, Location: adapter.LocalGo, Available: true, Batch: true,
+			Detail: "go.starlark.net (in-process, sandboxed); batch mode supported (process_batch)"},
 	}
+}
+
+// SupportsBatch implements adapter.BatchAdapter: scripts can declare batch
+// mode (`def process_batch(items, params)`); expressions cannot.
+func (a *Adapter) SupportsBatch(impl *manifest.Implementation) bool {
+	return impl.Type == manifest.ImplScript
 }
 
 type prepared struct {
 	prog   *Program
 	in     string
 	script bool
+	batch  bool // batch mode: the entry point takes a list of items
 	params sl.Value
 	outs   []string
 }
@@ -67,7 +76,10 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 		return errs.New(errs.Unsupported, "Starlark %s implementations take exactly one input in v0.1; %q declares %d", im.Type, m.ID, len(m.Inputs)).
 			WithHint("combine inputs first (e.g. std:merge) or use an executable implementation")
 	}
-	p := &prepared{in: m.InputOrder[0], script: im.Type == manifest.ImplScript}
+	p := &prepared{in: m.InputOrder[0], script: im.Type == manifest.ImplScript, batch: n.Batch != nil}
+	if p.batch && !p.script {
+		return errs.New(errs.Manifest, "an expression implementation cannot declare batch mode")
+	}
 	p.outs = append(p.outs, m.OutputOrder...)
 	sort.Strings(p.outs)
 	if m.Inputs[p.in].Variadic {
@@ -107,6 +119,9 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 			te := errs.As(terr, errs.Manifest)
 			e := errs.New(errs.Manifest, "%s: %s", im.Path, te.Message).At(path, 0, 0)
 			e.Hint, e.Details = te.Hint, te.Details
+			if p.batch && strings.Contains(te.Message, "does not define the entrypoint") {
+				e = e.WithHint("%s declares batch mode: define `def %s(items, params):` (called once per slice with a list of items), or set `implementation.entrypoint`", m.ID, im.Entrypoint)
+			}
 			return e
 		}
 		trial.Close()
@@ -260,7 +275,19 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 	defer r.Close()
 
 	oneToOne := m.OneToOne() && sole != ""
-	in := nio.In(p.in)
+	// In batch mode every batch read here is one slice (the runner slices by
+	// the delivery rule; BatchIn does it for a bare IO).
+	in := nio.BatchIn(n)
+	flush := func() error {
+		for _, name := range p.outs {
+			if pb := bufs[name]; pb != nil && len(pb.ends) > 0 {
+				if err := nio.Out(name).Write(ctx, pb.take()); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	inKind := m.Inputs[p.in].Kind
 	var ordinal int64
 	args := make([]sl.Value, 2)
@@ -272,6 +299,71 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 		}
 		if err != nil {
 			return err
+		}
+		if p.batch {
+			// one call per slice: process_batch(items, params)
+			first := ordinal + 1
+			ordinal += int64(batch.Len())
+			vals := make([]sl.Value, 0, batch.Len())
+			for i, it := range batch.All() {
+				v, err := ItemValue(it, inKind)
+				if err != nil {
+					return itemErr(err, first+int64(i))
+				}
+				vals = append(vals, v)
+			}
+			args[0] = sl.NewList(vals)
+			pb := bufs[sole]
+			before := 0
+			if pb != nil {
+				before = len(pb.ends)
+			}
+			out, err := r.Call(args...)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return sliceErr(err, first, ordinal)
+			}
+			returned := 0
+			if out != sl.None {
+				if sole == "" {
+					return sliceErr(errs.New(errs.Runtime, "`%s` returned a value but %s has %d outputs and no single required one; use emit(port, value) and return None",
+						m.Implementation.Entrypoint, m.ID, len(m.Outputs)), first, ordinal)
+				}
+				var elems sl.Indexable
+				switch t := out.(type) {
+				case *sl.List:
+					elems = t
+				case sl.Tuple:
+					elems = t
+				default:
+					return sliceErr(errs.New(errs.Runtime, "`%s` must return None or a list of output items, got %s", m.Implementation.Entrypoint, out.Type()).
+						WithHint("in batch mode return one list for the whole slice, e.g. `return [f(item) for item in items]`; to emit a single item return `[value]`"), first, ordinal)
+				}
+				returned = elems.Len()
+				if pb != nil {
+					for i := 0; i < returned; i++ {
+						if err := pb.add(elems.Index(i)); err != nil {
+							return sliceErr(err, first, ordinal)
+						}
+					}
+				}
+			}
+			if oneToOne {
+				produced := returned
+				if pb != nil {
+					produced = len(pb.ends) - before
+				}
+				if produced != batch.Len() {
+					return sliceErr(errs.New(errs.Runtime, "%s declares cardinality one-to-one but produced %d outputs for a batch of %d items", m.ID, produced, batch.Len()).
+						WithHint("every slice must yield exactly as many output items as it has input items, in the same order"), first, ordinal)
+				}
+			}
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
 		}
 		for _, it := range batch.All() {
 			ordinal++
@@ -321,14 +413,26 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 				}
 			}
 		}
-		for _, name := range p.outs {
-			if pb := bufs[name]; pb != nil && len(pb.ends) > 0 {
-				if err := nio.Out(name).Write(ctx, pb.take()); err != nil {
-					return err
-				}
-			}
+		if err := flush(); err != nil {
+			return err
 		}
 	}
+}
+
+// sliceErr locates an error of a batch-mode call: the slice covered the
+// input items first..last (1-based ordinals).
+func sliceErr(err error, first, last int64) error {
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return err
+	}
+	e := errs.As(err, errs.Runtime)
+	c := *e
+	if first == last {
+		c.Message = "item " + itoa(first) + ": " + e.Message
+	} else {
+		c.Message = "items " + itoa(first) + ".." + itoa(last) + ": " + e.Message
+	}
+	return c.WithDetail("firstItem", first).WithDetail("lastItem", last)
 }
 
 func itemErr(err error, ordinal int64) error {
