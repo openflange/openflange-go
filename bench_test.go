@@ -13,6 +13,7 @@ import (
 	"github.com/openflange/openflange-go/manifest"
 	"github.com/openflange/openflange-go/pipeline"
 	"github.com/openflange/openflange-go/runner"
+	"github.com/openflange/openflange-go/std"
 	"github.com/openflange/openflange-go/stream"
 )
 
@@ -272,4 +273,28 @@ func BenchmarkEmailFixture(b *testing.B) {
 		}
 	}
 	report(b, 0)
+}
+
+// The same call through the general streaming path (a builtin pipe has no
+// direct scalar implementation): two goroutine hand-offs per call.
+func BenchmarkFuncCallStreaming(b *testing.B) {
+	eng := openflange.New()
+	m, err := std.Manifest("select")
+	if err != nil {
+		b.Fatal(err)
+	}
+	f, err := eng.NewFunc(context.Background(), m, map[string]any{"fields": []string{"id"}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	in := stream.Raw([]byte(`{"id":1,"name":"x"}`))
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := f.Call(ctx, in); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

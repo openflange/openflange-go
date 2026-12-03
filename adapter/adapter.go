@@ -100,6 +100,20 @@ type Adapter interface {
 	Run(ctx context.Context, n *Node, io *IO) error
 }
 
+// ScalarFunc evaluates a function-like pipe for one item at a time, directly
+// on the calling goroutine. It is not safe for concurrent use.
+type ScalarFunc interface {
+	Call(ctx context.Context, item stream.Item) (stream.Item, error)
+	Close()
+}
+
+// ScalarAdapter is an optional interface of adapters that can evaluate a
+// function-like node without streams (see runner.NewFunc). Scalar returns
+// (nil, nil) when the node has no such fast path.
+type ScalarAdapter interface {
+	Scalar(ctx context.Context, n *Node) (ScalarFunc, error)
+}
+
 // PermissionDeriver is an optional interface of adapters whose nodes need
 // permissions that depend on parameters.
 type PermissionDeriver interface {
@@ -318,6 +332,12 @@ func NewRegistry() *Registry {
 func (r *Registry) Register(a Adapter) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for i, old := range r.adapters {
+		if old.Name() == a.Name() {
+			r.adapters[i] = a // re-registering a name replaces the adapter
+			return
+		}
+	}
 	r.adapters = append([]Adapter{a}, r.adapters...)
 }
 

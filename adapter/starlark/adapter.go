@@ -1,7 +1,9 @@
 package starlark
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"sort"
@@ -352,3 +354,57 @@ func itoa(n int64) string {
 	}
 	return string(b[i:])
 }
+
+// Scalar implements adapter.ScalarAdapter for expression pipes: the compiled
+// expression is called directly, one item in and one item out.
+func (a *Adapter) Scalar(ctx context.Context, n *adapter.Node) (adapter.ScalarFunc, error) {
+	p, ok := n.Prepared.(*prepared)
+	if !ok {
+		if err := a.Check(ctx, n); err != nil {
+			return nil, err
+		}
+		p = n.Prepared.(*prepared)
+	}
+	m := n.Manifest
+	if p.script || len(p.outs) != 1 {
+		return nil, nil
+	}
+	r, err := p.prog.NewRunner(ctx, RunnerOptions{MaxSteps: a.MaxSteps})
+	if err != nil {
+		return nil, err
+	}
+	return &scalar{r: r, params: p.params, inKind: m.Inputs[p.in].Kind, out: portBuf{kind: m.Outputs[p.outs[0]].Kind}}, nil
+}
+
+type scalar struct {
+	r      *Runner
+	params sl.Value
+	inKind stream.Kind
+	out    portBuf
+	args   [2]sl.Value
+}
+
+func (s *scalar) Call(ctx context.Context, item stream.Item) (stream.Item, error) {
+	if err := ctx.Err(); err != nil {
+		return stream.Item{}, err
+	}
+	v, err := s.r.ItemValue(item, s.inKind)
+	if err != nil {
+		return stream.Item{}, errs.As(err, errs.Runtime)
+	}
+	s.args[0], s.args[1] = v, s.params
+	res, err := s.r.Call(s.args[:]...)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			return stream.Item{}, errs.New(errs.Cancelled, "the function pipe was closed")
+		}
+		return stream.Item{}, err
+	}
+	s.out.arena, s.out.ends = s.out.arena[:0], s.out.ends[:0]
+	if err := s.out.add(res); err != nil {
+		return stream.Item{}, err
+	}
+	return stream.Raw(bytes.Clone(s.out.arena)), nil
+}
+
+func (s *scalar) Close() { s.r.Close() }

@@ -21,6 +21,8 @@ type Func struct {
 	out    chan stream.Item
 	done   chan struct{}
 	stop   chan struct{} // closed by Close
+	scalar adapter.ScalarFunc
+	node   string
 	cancel context.CancelFunc
 	once   sync.Once
 	err    error // valid after done is closed
@@ -62,6 +64,19 @@ func NewFunc(ctx context.Context, m *manifest.Manifest, params map[string]any, o
 	if bad != nil {
 		return nil, bad
 	}
+	// Fast path: a single in-process node whose adapter can evaluate it
+	// directly (Starlark expressions) needs no streams or goroutines.
+	if len(plan.Nodes) == 1 && plan.Nodes[0].Sub == nil {
+		if sa, ok := plan.Nodes[0].Impl.(adapter.ScalarAdapter); ok {
+			sf, err := sa.Scalar(ctx, plan.Nodes[0].Spec)
+			if err != nil {
+				return nil, err
+			}
+			if sf != nil {
+				return &Func{scalar: sf, node: plan.Nodes[0].ID, stop: make(chan struct{})}, nil
+			}
+		}
+	}
 	rctx, cancel := context.WithCancel(ctx)
 	f := &Func{in: make(chan stream.Batch), out: make(chan stream.Item, 1), done: make(chan struct{}), stop: make(chan struct{}), cancel: cancel}
 	reader := stream.ReaderFunc(func(ctx context.Context) (stream.Batch, error) {
@@ -101,6 +116,16 @@ func (f *Func) Call(ctx context.Context, item stream.Item) (stream.Item, error) 
 		return stream.Item{}, errs.New(errs.Runtime, "the function pipe is closed")
 	default:
 	}
+	if f.scalar != nil {
+		out, err := f.scalar.Call(ctx, item)
+		if err != nil {
+			if ctx.Err() != nil {
+				return stream.Item{}, ctx.Err()
+			}
+			return stream.Item{}, errs.As(err, errs.Runtime).WithNode(f.node)
+		}
+		return out, nil
+	}
 	select {
 	case f.in <- stream.BatchOf(item):
 	case <-f.done:
@@ -137,6 +162,11 @@ func (f *Func) failure() error {
 func (f *Func) Close() error {
 	var err error
 	f.once.Do(func() {
+		if f.scalar != nil {
+			close(f.stop)
+			f.scalar.Close()
+			return
+		}
 		select {
 		case <-f.done:
 			err = f.err
