@@ -1,0 +1,39 @@
+# Not executed yet: the repository is local-only at the time of writing.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: openflange/spec
+          path: spec-checkout
+      - name: Place the spec repository beside this one (conformance fixtures)
+        run: mv spec-checkout ../spec
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test (race detector)
+        run: go test -race ./...
+      - name: Conformance
+        run: go test ./conformance -spec-dir ../spec/conformance -v
+      - name: Build without Arrow
+        run: go build -tags openflange_noarrow ./...
+      - name: End to end
+        run: |
+          out=$(printf '"Alice@Example.COM"\n' | go run ./cmd/openflange run ./examples/email/normalize-and-mask-email)
+          test "$out" = '"a***e@example.com"'
+          go run ./cmd/openflange test ./examples

@@ -1,0 +1,28 @@
+OpenFlange Go reference implementation
+Copyright 2026 The OpenFlange Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The example pipe examples/email/pipes/mask-email/mask.star is the reference
+fixture of the OpenFlange specification repository (Apache-2.0).
+
+This product includes software developed by third parties, linked into the
+openflange binary:
+
+  go.starlark.net                         BSD-3-Clause   The Bazel Authors
+  gopkg.in/yaml.v3                        MIT and Apache-2.0
+  github.com/santhosh-tekuri/jsonschema   Apache-2.0
+  github.com/apache/arrow-go              Apache-2.0     The Apache Software Foundation
+  github.com/google/flatbuffers           Apache-2.0
+  github.com/goccy/go-json                MIT
+  github.com/klauspost/compress           BSD-3-Clause, Apache-2.0 and MIT
+  github.com/klauspost/cpuid              MIT
+  github.com/pierrec/lz4                  BSD-3-Clause
+  github.com/zeebo/xxh3                   BSD-2-Clause
+  golang.org/x/sys, x/text, x/exp, x/xerrors   BSD-3-Clause   The Go Authors
+
+Test-only dependency: go.uber.org/goleak (MIT).
+
+The licence identifiers above were taken from the upstream projects and have
+not been independently audited; consult each module's LICENSE file (see
+`go mod download` and go.sum) before redistribution.
