@@ -1,0 +1,8 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: consumes an empty stream
+    inputs:
+      in: {values: []}
+    expect:
+      status: completed

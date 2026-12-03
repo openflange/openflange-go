@@ -1,0 +1,55 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: casts strings to typed values and keeps literals
+    parameters: {fields: {n: integer, x: number, ok: boolean, id: string}}
+    inputs:
+      in: {text: "{\"n\":\"12345678901234567890\",\"x\":\"0.10\",\"ok\":\"true\",\"id\":7,\"other\":1.0}\n"}
+    expect:
+      outputs:
+        out: {text: "{\"n\":12345678901234567890,\"x\":0.10,\"ok\":true,\"id\":\"7\",\"other\":1.0}\n"}
+        rejected: {disabled: true}
+  - name: integral decimals become integers and null stays null
+    parameters: {fields: {a: integer, b: integer}}
+    inputs:
+      in: {values: [{a: 2.0, b: null}]}
+    expect:
+      outputs:
+        out: {values: [{a: 2, b: null}]}
+        rejected: {disabled: true}
+  - name: an un-castable value fails the run by default
+    parameters: {fields: {n: integer}}
+    inputs:
+      in: {values: [{n: "1.5"}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}
+  - name: onError reject routes the whole item
+    parameters: {fields: {n: integer}, onError: reject}
+    inputs:
+      in: {values: [{n: "1"}, {n: "x"}]}
+    expect:
+      outputs:
+        out: {values: [{n: 1}]}
+        rejected:
+          count: 1
+          schema:
+            type: object
+            required: [item, errors]
+            properties:
+              item: {const: {n: "x"}}
+              errors:
+                type: array
+                minItems: 1
+                items: {type: object, required: [field, message], properties: {field: {const: n}}}
+  - name: onError reject without a rejected consumer still fails
+    parameters: {fields: {n: integer}, onError: reject}
+    inputs:
+      in: {values: [{n: "x"}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}

@@ -1,0 +1,13 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: consumes everything
+    inputs:
+      in: {values: [1, {a: 2}, "three"]}
+    expect:
+      status: completed
+  - name: empty stream
+    inputs:
+      in: {values: []}
+    expect:
+      status: completed

@@ -1,0 +1,11 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: writing without a filesystem grant is refused
+    parameters: {path: some-output.ndjson}
+    grants: {}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

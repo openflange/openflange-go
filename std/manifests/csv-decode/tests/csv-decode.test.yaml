@@ -1,0 +1,29 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: header row names the members and values stay strings
+    inputs:
+      in: {text: "id,name\n007,\"Bond, James\"\n"}
+    expect:
+      outputs:
+        out: {text: "{\"id\":\"007\",\"name\":\"Bond, James\"}\n"}
+  - name: without header rows are arrays and the delimiter is configurable
+    parameters: {header: false, delimiter: ";"}
+    inputs:
+      in: {text: "a;b\n1;2\n"}
+    expect:
+      outputs:
+        out: {values: [[a, b], ["1", "2"]]}
+  - name: fields name the members when there is no header
+    parameters: {header: false, fields: [x, y]}
+    inputs:
+      in: {text: "1,2\r\n3,4"}
+    expect:
+      outputs:
+        out: {values: [{x: "1", y: "2"}, {x: "3", y: "4"}]}
+  - name: ragged rows are a format error
+    inputs:
+      in: {text: "a,b\n1\n"}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}

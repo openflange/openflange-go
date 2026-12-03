@@ -89,6 +89,8 @@ func Register(reg *adapter.Registry) error {
 		}
 	}
 	reg.SetFeature("windows", true)
+	reg.SetFeature("processing-time-windows", true)
+	reg.SetFeature("variadic", true)
 	reg.SetFeature("arrow", ArrowAvailable)
 	return nil
 }

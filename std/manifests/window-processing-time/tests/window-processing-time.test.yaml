@@ -1,0 +1,36 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: a short stream ends in one final window
+    parameters: {durationMs: 60000}
+    inputs:
+      in: {values: [1, 2, 3]}
+    expect:
+      outputs:
+        out:
+          values:
+            - {window: {index: 0, partition: null, start: 0, end: 2, final: true, partial: true}, items: [1, 2, 3]}
+  - name: empty input emits no window
+    parameters: {durationMs: 60000}
+    inputs:
+      in: {values: []}
+    expect:
+      outputs:
+        out: {count: 0}
+  - name: reaching maxItems closes the window early
+    parameters: {durationMs: 60000, maxItems: 2}
+    inputs:
+      in: {values: [1, 2, 3]}
+    expect:
+      outputs:
+        out:
+          values:
+            - {window: {index: 0, partition: null, start: 0, end: 1, final: false, partial: false}, items: [1, 2]}
+            - {window: {index: 1, partition: null, start: 2, end: 2, final: true, partial: true}, items: [3]}
+  - name: durationMs must be positive
+    parameters: {durationMs: 0}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

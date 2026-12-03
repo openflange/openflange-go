@@ -1,0 +1,31 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: renames in place and keeps order and literals
+    parameters: {mapping: {a: x}}
+    inputs:
+      in: {text: "{\"a\":1.50,\"b\":12345678901234567890}\n"}
+    expect:
+      outputs:
+        out: {text: "{\"x\":1.50,\"b\":12345678901234567890}\n"}
+  - name: absent fields are ignored
+    parameters: {mapping: {zzz: y}}
+    inputs:
+      in: {values: [{a: 1}]}
+    expect:
+      outputs:
+        out: {values: [{a: 1}]}
+  - name: a collision fails the run
+    parameters: {mapping: {a: b}}
+    inputs:
+      in: {values: [{a: 1, b: 2}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+  - name: duplicate targets are rejected before the run
+    parameters: {mapping: {a: x, b: x}}
+    inputs:
+      in: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

@@ -1,0 +1,35 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: columns from the first record
+    inputs:
+      in: {values: [{id: 1, name: "Bond, James"}, {name: Q, id: 2}]}
+    expect:
+      outputs:
+        out: {text: "id,name\n1,\"Bond, James\"\n2,Q\n"}
+  - name: explicit fields project, null and missing are empty
+    parameters: {fields: [b, a], header: false}
+    inputs:
+      in: {values: [{a: 1, b: null, z: 9}, {a: true}]}
+    expect:
+      outputs:
+        out: {text: ",1\n,true\n"}
+  - name: empty input with fields writes only the header
+    parameters: {fields: [a, b]}
+    inputs:
+      in: {values: []}
+    expect:
+      outputs:
+        out: {text: "a,b\n"}
+  - name: an unknown member in a later record fails instead of being dropped
+    inputs:
+      in: {values: [{a: 1}, {a: 2, extra: 3}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+  - name: nested values cannot be represented
+    inputs:
+      in: {values: [{a: [1, 2]}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

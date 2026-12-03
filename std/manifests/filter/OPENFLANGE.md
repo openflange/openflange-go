@@ -3,32 +3,18 @@ spec: openflange.org/pipe/v0.1
 id: filter
 version: 0.1.0
 title: Filter
-description: Keeps the items for which a Starlark expression is true; optionally routes the others.
+description: Keeps the items for which a Starlark expression is truthy.
 license: Apache-2.0
-keywords: [std, filter, routing]
 maturity: experimental
 scope: record
-deterministic: true
 inputs:
-  in:
-    kind: records
-    description: Items to test.
+  in: {kind: records}
 outputs:
-  out:
-    kind: records
-    description: Items for which `expr` is truthy, unchanged and in input order.
-  rejected:
-    kind: records
-    required: false
-    description: Items for which `expr` is falsy, unchanged. Dropped when not connected.
+  out: {kind: records}
+  rejected: {kind: records, required: false, description: Items for which the expression is falsy.}
 parameters:
-  expr:
-    type: string
-    required: true
-    description: Starlark expression over `item` and `params`; its truth value decides.
-implementation:
-  type: builtin
-  name: "std:filter"
+  expr: {type: string, required: true, description: Starlark expression over `item` and `params`.}
+implementation: {type: builtin, name: "std:filter"}
 ---
 # std:filter
 

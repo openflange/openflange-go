@@ -1,0 +1,7 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: the output may be left to the test runner (empty standard input)
+    expect:
+      outputs:
+        out: {schema: true}

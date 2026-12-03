@@ -1,0 +1,15 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: flattens one level
+    inputs:
+      in: {values: [[1, 2], [], [[3], 4]]}
+    expect:
+      outputs:
+        out: {values: [1, 2, [3], 4]}
+  - name: non-arrays fail
+    inputs:
+      in: {values: [{a: 1}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

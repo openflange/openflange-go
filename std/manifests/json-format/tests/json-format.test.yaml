@@ -1,0 +1,15 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: one line per item with a final newline
+    inputs:
+      in: {values: [{a: 1}, "x"]}
+    expect:
+      outputs:
+        out: {text: "{\"a\":1}\n\"x\"\n"}
+  - name: empty input gives empty text
+    inputs:
+      in: {values: []}
+    expect:
+      outputs:
+        out: {text: ""}

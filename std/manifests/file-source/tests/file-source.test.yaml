@@ -1,0 +1,9 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: reading without a filesystem grant is refused
+    parameters: {path: some-file.ndjson}
+    grants: {}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

@@ -1,0 +1,35 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: an unknown Arrow type is rejected before the run
+    parameters:
+      schema: {fields: [{name: a, type: float16, nullable: false}]}
+    inputs:
+      in: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
+  - name: a value that cannot be preserved is refused
+    parameters:
+      schema: {fields: [{name: a, type: int64, nullable: false}]}
+    inputs:
+      in: {values: [{a: 1.5}]}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}
+  - name: a member the schema does not describe is refused
+    parameters:
+      schema: {fields: [{name: a, type: int64}]}
+    inputs:
+      in: {values: [{a: 1, b: 2}]}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}
+  - name: null in a non-nullable column is refused
+    parameters:
+      schema: {fields: [{name: a, type: utf8, nullable: false}]}
+    inputs:
+      in: {values: [{a: null}]}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}

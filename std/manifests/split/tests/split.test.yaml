@@ -1,0 +1,26 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: routes both ways
+    parameters: {expr: "item >= 10"}
+    inputs:
+      in: {values: [1, 10, 5, 20]}
+    expect:
+      outputs:
+        matched: {values: [10, 20]}
+        unmatched: {values: [1, 5]}
+  - name: truthiness decides
+    parameters: {expr: "item.get('tags')"}
+    inputs:
+      in: {values: [{tags: [x]}, {tags: []}, {}]}
+    expect:
+      outputs:
+        matched: {values: [{tags: [x]}]}
+        unmatched: {values: [{tags: []}, {}]}
+  - name: a failing expression fails the run
+    parameters: {expr: "item['missing']"}
+    inputs:
+      in: {values: [{}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

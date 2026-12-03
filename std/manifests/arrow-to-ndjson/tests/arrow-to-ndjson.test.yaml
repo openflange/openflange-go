@@ -1,0 +1,9 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: bytes that are not an Arrow IPC stream are refused
+    inputs:
+      in: {text: "this is not arrow"}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}

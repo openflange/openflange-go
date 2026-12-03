@@ -1,0 +1,21 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: parses lines and preserves literals
+    inputs:
+      in: {text: "{\"n\":1.50}\n\"two\"\n3"}
+    expect:
+      outputs:
+        out: {text: "{\"n\":1.50}\n\"two\"\n3\n"}
+  - name: blank lines are a format error
+    inputs:
+      in: {text: "1\n\n2\n"}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}
+  - name: invalid JSON is a format error
+    inputs:
+      in: {text: "{nope}\n"}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}

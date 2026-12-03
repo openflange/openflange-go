@@ -3,29 +3,19 @@ spec: openflange.org/pipe/v0.1
 id: map
 version: 0.1.0
 title: Map
-description: Emits the value of a Starlark expression for every input item.
+description: Emits the value of a Starlark expression for every item.
 license: Apache-2.0
-keywords: [std, transform, map]
 maturity: experimental
 scope: record
 cardinality: one-to-one
 deterministic: true
 inputs:
-  in:
-    kind: records
-    description: Items to transform (any JSON value).
+  in: {kind: records}
 outputs:
-  out:
-    kind: records
-    description: One result per input item, in input order.
+  out: {kind: records}
 parameters:
-  expr:
-    type: string
-    required: true
-    description: Starlark expression over `item` (the current item) and `params`. Its value is emitted.
-implementation:
-  type: builtin
-  name: "std:map"
+  expr: {type: string, required: true, description: Starlark expression over `item` and `params`.}
+implementation: {type: builtin, name: "std:map"}
 ---
 # std:map
 

@@ -1,0 +1,29 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: first occurrence wins
+    inputs:
+      in: {values: [a, b, a, c, b]}
+    expect:
+      outputs:
+        out: {values: [a, b, c]}
+  - name: keys are compared as JSON values
+    inputs:
+      in: {text: "1\n1.0\n{\"a\":1,\"b\":2}\n{\"b\":2,\"a\":1.00}\n\"1\"\n"}
+    expect:
+      outputs:
+        out: {text: "1\n{\"a\":1,\"b\":2}\n\"1\"\n"}
+  - name: key fields
+    parameters: {fields: [k]}
+    inputs:
+      in: {values: [{k: 1, v: a}, {k: 2, v: b}, {k: 1, v: c}, {v: d}, {v: e}]}
+    expect:
+      outputs:
+        out: {values: [{k: 1, v: a}, {k: 2, v: b}, {v: d}]}
+  - name: exceeding maxKeys fails explicitly
+    parameters: {maxKeys: 2}
+    inputs:
+      in: {values: [1, 2, 3]}
+    expect:
+      status: failed
+      error: {code: E_RESOURCE}

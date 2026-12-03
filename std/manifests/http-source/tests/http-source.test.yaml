@@ -1,0 +1,15 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: fetching without a network grant is refused
+    parameters: {url: "https://data.example.org/events.ndjson"}
+    grants: {}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}
+  - name: plain HTTP to a non-loopback host is refused even when granted
+    parameters: {url: "http://data.example.org/events.ndjson"}
+    grants: {network: ["data.example.org:80"]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

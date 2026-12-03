@@ -1,0 +1,36 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: routes valid and invalid items
+    parameters:
+      schema: {type: object, required: [age], properties: {age: {type: integer, minimum: 0}}}
+    inputs:
+      in: {values: [{age: 3}, {age: -1}, {name: x}]}
+    expect:
+      outputs:
+        valid: {values: [{age: 3}]}
+        rejected:
+          count: 2
+          schema:
+            type: object
+            required: [item, errors]
+            properties:
+              errors: {type: array, minItems: 1, items: {type: object, required: [path, message]}}
+  - name: an invalid item fails the run when rejected is not connected
+    parameters:
+      schema: {type: string}
+    inputs:
+      in: {values: ["ok", 1]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}
+  - name: an invalid schema is a parameter error
+    parameters:
+      schema: {type: 12}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

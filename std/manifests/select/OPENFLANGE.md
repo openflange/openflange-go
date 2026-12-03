@@ -2,26 +2,20 @@
 spec: openflange.org/pipe/v0.1
 id: select
 version: 0.1.0
-title: Select
-description: Keeps only the listed top-level fields of each record.
+title: Select fields
+description: Keeps only the listed members of each record.
 license: Apache-2.0
-keywords: [std, select, project]
 maturity: experimental
 scope: record
 cardinality: one-to-one
 deterministic: true
 inputs:
-  in: {kind: records, description: "JSON objects."}
+  in: {kind: records}
 outputs:
-  out: {kind: records, description: "Objects with only the selected fields, in the order listed."}
+  out: {kind: records}
 parameters:
-  fields:
-    type: array
-    required: true
-    description: Field names to keep, in output order.
-implementation:
-  type: builtin
-  name: "std:select"
+  fields: {type: array, required: true, description: "Member names to keep, in output order."}
+implementation: {type: builtin, name: "std:select"}
 ---
 # std:select
 

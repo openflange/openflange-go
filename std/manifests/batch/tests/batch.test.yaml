@@ -1,0 +1,24 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: groups with a shorter tail
+    parameters: {size: 2}
+    inputs:
+      in: {values: [1, 2, 3, 4, 5]}
+    expect:
+      outputs:
+        out: {values: [[1, 2], [3, 4], [5]]}
+  - name: empty input emits nothing
+    parameters: {size: 3}
+    inputs:
+      in: {values: []}
+    expect:
+      outputs:
+        out: {count: 0}
+  - name: size must be positive
+    parameters: {size: 0}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

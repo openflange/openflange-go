@@ -1,0 +1,23 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: a single producer passes through
+    inputs:
+      in: {values: [1, 2, 3]}
+    expect:
+      outputs:
+        out: {values: [1, 2, 3]}
+  - name: concat mode with one producer keeps order
+    parameters: {mode: concat}
+    inputs:
+      in: {values: [b, a]}
+    expect:
+      outputs:
+        out: {values: [b, a]}
+  - name: unknown mode is rejected
+    parameters: {mode: zip}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

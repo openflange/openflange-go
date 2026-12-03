@@ -1,0 +1,60 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: integer keys go to k mod n
+    parameters: {key: "item", partitions: 3}
+    inputs:
+      in: {values: [0, 1, 2, 3, 4, 5, 7]}
+    expect:
+      outputs:
+        p0: {values: [0, 3]}
+        p1: {values: [1, 4, 7]}
+        p2: {values: [2, 5]}
+        p3: {disabled: true}
+        p4: {disabled: true}
+        p5: {disabled: true}
+        p6: {disabled: true}
+        p7: {disabled: true}
+  - name: one partition receives everything in order
+    parameters: {key: "item['k']", partitions: 1}
+    inputs:
+      in: {values: [{k: a, n: 1}, {k: b, n: 2}, {k: a, n: 3}]}
+    expect:
+      outputs:
+        p0: {values: [{k: a, n: 1}, {k: b, n: 2}, {k: a, n: 3}]}
+        p1: {disabled: true}
+        p2: {disabled: true}
+        p3: {disabled: true}
+        p4: {disabled: true}
+        p5: {disabled: true}
+        p6: {disabled: true}
+        p7: {disabled: true}
+  - name: a partition in use must be connected
+    parameters: {key: "item", partitions: 2}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_UNCONNECTED}
+      outputs:
+        p1: {disabled: true}
+        p2: {disabled: true}
+        p3: {disabled: true}
+        p4: {disabled: true}
+        p5: {disabled: true}
+        p6: {disabled: true}
+        p7: {disabled: true}
+  - name: an output beyond partitions must not be connected
+    parameters: {key: "item", partitions: 1}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
+  - name: more than 8 partitions is rejected
+    parameters: {key: "item", partitions: 9}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
