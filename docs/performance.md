@@ -66,6 +66,90 @@ Other measurements:
   4–5 MiB, the edge in front of the slow branch sits at its capacity (8
   batches) and never above.
 
+## Batch mode
+
+Batch mode (`batch: {maxItems, maxWaitMs}` in a manifest) hands a pipe that
+lives outside the runner a bounded group of records per call instead of one.
+`bench_batch_test.go`, same machine, `go test -run '^$' -bench Batch
+-benchtime 1x .` (2026-12-03, single runs, ±30 %; the Python rows were run
+twice and show both).
+
+**Where it helps, in one paragraph.** Batch mode pays off when the cost is
+per *call* or when the implementation is fast on vectors and slow on scalars:
+an R script (30–50× here), any external call priced per request (an LLM, an
+embedding or enrichment service, a bulk insert — the "5 ms per call" rows
+below), a database CLI fed a file. It helps a Python script that does
+per-record work a little (the JSON work stays). It does almost nothing for
+Starlark (the script runs in-process already; only the call overhead goes
+away). It does not exist for Go builtins, which read batches anyway. And it
+can make things **worse**: batch delivery is request/answer — the next batch
+is sent when the previous one was answered — so `maxItems: 1` is one
+synchronous round trip per record and far slower than plain per-line
+streaming, where the kernel pipes buffer in both directions.
+
+| Pipe | Mode | records/s |
+|---|---|---:|
+| R: trim/upper-case/grade (`examples/batch-r`), 20,000 records | no batch mode: `fromJSON`/`toJSON` per line | 720 |
+| | `lines`, `maxItems: 1` | 480 |
+| | `lines`, `maxItems: 100` | 14,500 |
+| | `lines`, `maxItems: 1000` | 21,900 |
+| | `file`, one batch of 20,000 (`stream_in`/`stream_out`) | 21,100 |
+| R, 200,000 records (start-up amortised) | `lines`, `maxItems: 1000` | 36,500 |
+| | `file`, `maxItems: 50000` | 32,600 |
+| Python: add e-mail domain (`examples/batch-python`), 100,000 records | no batch mode: one record per line | 64,000 – 118,000 |
+| | `lines`, `maxItems: 1` | 6,600 – 9,400 |
+| | `lines`, `maxItems: 10` | 53,600 |
+| | `lines`, `maxItems: 100` | 96,000 – 104,000 |
+| | `lines`, `maxItems: 500` | 155,000 |
+| | `file`, `maxItems: 10000` | 110,000 – 139,000 |
+| DuckDB row-wise SQL, one process per batch (`examples/batch-file-duckdb`) | `file`, `maxItems: 100` (5,000 records, 50 starts) | 880 |
+| | `file`, `maxItems: 5000` (200,000 records, 40 starts) | 40,100 |
+| | `file`, `maxItems: 50000` (200,000 records, 4 starts) | 237,000 |
+| Starlark `mask-email` (`examples/batch-starlark`), 100,000 addresses, `-benchtime 2s` | `process(item, params)` per item | 55,000 |
+| | `process_batch`, `maxItems: 1` | 47,800 |
+| | `process_batch`, `maxItems: 16` | 68,000 |
+| | `process_batch`, `maxItems: 256` | 73,300 |
+
+Reading the table:
+
+- **R** spends its time in `fromJSON`/`toJSON` and in scalar calls; per batch
+  those run once on a data frame. `lines` and `file` are equally fast at
+  these sizes — choose `file` when the tool wants a file (`stream_in`,
+  `read_json`, pandas) or the batches are too large to be comfortable as one
+  line.
+- **DuckDB** costs ≈ 110 ms per process start here (880 records/s at 100
+  per batch is 9 starts per second). Per-batch invocation is for large
+  batches.
+- **Starlark** gains ≈ 1.3× at best: 16 items per call already remove the
+  call overhead; `maxItems: 1` is slightly slower than no batch mode.
+
+A slow pipe: a Python script that sleeps **5 ms per call**, however many
+items the call carries (`BatchSlowPipe`). `maxWaitMs` is 0 throughout — the
+runner never waits for a batch to fill.
+
+| Source | `maxItems` | items per call (measured) | records/s |
+|---|---:|---:|---:|
+| faster than the pipe | 1 | 1 | 160 |
+| faster than the pipe | 10 | 10 | 1,640 |
+| faster than the pipe | 1000 | 1000 | 141,000 |
+| 100 records/s | 1000 | 1.03 | 99 (all of them) |
+| 2,000 records/s | 1000 | 14.1 | 1,970 (all of them) |
+| 20,000 records/s | 1000 | 132 | 19,800 (all of them) |
+| 2,000 records/s | 1 | 1 | 155 (the pipe falls behind) |
+
+The last four rows are the two-slot model at work: while the script is busy
+with one batch the runner keeps accumulating the next, and hands it over the
+moment the script answers. With a trickle the script gets single records
+without delay; under load the batches grow to whatever arrived during the
+previous call — 14 items at 2,000 records/s, 132 at 20,000 — and the pipe
+keeps up without any tuning. With `maxItems: 1` the same pipe handles 155
+records/s and the source is blocked by backpressure.
+
+Memory: a batch-mode node holds at most 2 × `maxItems` items (one batch in
+flight, one accumulating; `TestSlicerBackpressureAndTwoSlotBound`). With
+`delivery: file` the reference runner keeps those items in memory as well as
+on disk; at most three batch files exist per node.
+
 ## How the hot path is built
 
 - **Batches, not items.** Edges carry immutable batches of up to 256 items;

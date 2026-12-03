@@ -94,6 +94,7 @@ runner refuses with `E_UNSUPPORTED` rather than pretending.
 | Runner: bounded buffers, backpressure, cancellation, timeouts, run report | implemented | 1M-record and bounded-memory tests; goroutine-leak checks |
 | Starlark expressions and scripts | implemented | in-process; step-limited; **no memory limit** |
 | Executables and scripts (`python`, `node`, `r`) over the CLI protocol | implemented | stdin/stdout plus the multi-port endpoint protocol below |
+| Batch mode (`batch: {maxItems, maxWaitMs, delivery}`) | implemented (experimental) | Starlark `process_batch`; executables: one JSON array per line, or NDJSON batch files (long-running process or one process per batch); two-slot accumulation; see [docs/performance.md](docs/performance.md#batch-mode) for where it helps |
 | Multi-port CLI endpoint protocol | implemented | loopback HTTP endpoints, per-execution token in the 0600 config file; tested with a Go helper and with `sh` + `curl` |
 | `http` implementations and `https://…/pipes/<id>` references (HTTP Pipe Protocol client) | implemented | needs `network` + `remoteData` grants; HTTPS only (HTTP for loopback); lockable |
 | `openflange serve` (HTTP Pipe Protocol server), package `httpserver` | implemented | plain HTTP: TLS termination is the operator's job; see [docs/cli.md](docs/cli.md#openflange-serve) |

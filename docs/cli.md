@@ -244,4 +244,11 @@ reference is accepted, and manifests with `implementation.type: http`.
 - `--credential host[:port]=ENV_NAME` (run, validate, inspect, test, serve)
   and the whole `serve` flag set beyond `--addr` and `--token` are additions.
 - `version --capabilities` lists feature flags; `multi-port`, `http-client`
-  and `http-server` say whether the three protocol pieces are present.
+  and `http-server` say whether the three protocol pieces are present;
+  `batch` says that batch mode is supported, and the adapter lines carry
+  `"batch": true` for the implementation types that can declare it
+  (Starlark scripts, executables and interpreter scripts).
+- `inspect` shows a pipe's batch settings and how batches reach it;
+  `validate --plan` shows the effective settings of every node (`batch`
+  line; `"batch"` member in `--json`). There is no command-line flag to
+  tighten batch settings for a run: use a pipeline node or a test's `batch`.

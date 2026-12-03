@@ -16,6 +16,10 @@ go build -o openflange ./cmd/openflange && export PATH="$PWD:$PATH"
 | [`r-summary/`](r-summary) | Can the R script I already have be a pipe, unchanged? | Rscript + jsonlite | verified |
 | [`r-moving-window/`](r-moving-window) | How do I run window statistics in R without loading the whole stream? | Rscript + jsonlite | verified |
 | [`duckdb-sql/`](duckdb-sql) | Can a SQL query (aggregation, window functions) be a pipe? | duckdb CLI | verified |
+| [`batch-starlark/`](batch-starlark) | What does a pipe in batch mode look like (`process_batch`)? | none | verified |
+| [`batch-python/`](batch-python) | How does a Python process receive a batch per line instead of a record per line? | python3 | verified |
+| [`batch-r/`](batch-r) | How do I run vectorised R over batches — as array lines or as batch files? | Rscript + jsonlite | verified |
+| [`batch-file-duckdb/`](batch-file-duckdb) | Can a file-in/file-out tool be a pipe with no glue code (one process per batch)? | duckdb CLI | verified |
 | [`npm-package/`](npm-package) | How do I ship a pipe as an npm package? | Node.js | verified |
 | [`npm-wrapper/`](npm-wrapper) | How do I wrap a library that is already on npm, safely pinned? | Node.js, npm (network once) | verified |
 | [`go-multiport-validate/`](go-multiport-validate) | How does one program write several output streams? | Go (to build it) | verified |

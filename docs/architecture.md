@@ -222,6 +222,58 @@ parameters are passed only through the config file), the process runs in its
 own process group and is sent SIGTERM then SIGKILL after `Grace` on
 cancellation, and stderr is captured as bounded diagnostics.
 
+## Batch mode
+
+A manifest may declare `batch: {maxItems, maxWaitMs, delivery}` (pipe
+specification 5.7). Only `executable` and `script` implementations can; a Go
+builtin already reads `stream.Batch` values and controls its own reads.
+
+| Piece | Where |
+|---|---|
+| `manifest.Batch`, `manifest.BatchOverride`, `Batch.Tighten` | declared settings, consumer overrides (a node, `CompileOptions.Batch`, a test's `batch`) — tighten only, `E_PARAM` otherwise |
+| `pipeline.Node.Batch` | the effective settings, in the plan document |
+| `stream.Slicer` | the batcher: a `stream.Reader` whose every `Read` is one batch |
+| `adapter.BatchAdapter` | optional adapter interface; without it a batch-mode pipe is `E_UNSUPPORTED` |
+| `adapter.IO.BatchIn(n)`, `IO.SetSpool` | what an adapter reads; hook to see items as they accumulate |
+| `runner.Options.Clock` | injected clock for the `maxWaitMs` timers (tests) |
+
+`stream.Slicer` implements the delivery rule with **two slots**: the batch
+*in flight* (returned by the last `Read`, being processed) and the batch
+*accumulating*. A helper goroutine reads upstream into the accumulating batch
+the whole time. `Read` — the adapter saying "the previous batch is done" —
+returns the accumulating batch as soon as it is ready: full, or `maxWait`
+elapsed since its first item (also when that item arrived during
+processing), or end of input. A ready batch keeps growing up to `maxItems`
+until it is asked for. When it is full and the consumer is busy the helper
+stops reading: backpressure, and never more than 2 × `maxItems` items.
+
+```go
+s := stream.NewSlicer(reader, 100, 200*time.Millisecond)   // usable on its own in any Go host
+defer s.CloseRead()
+for {
+	batch, err := s.Read(ctx)   // 1..100 items
+	…
+}
+```
+
+Adapters and batches:
+
+- `adapter/starlark` calls `process_batch(items, params)` once per `Read`.
+- `adapter/exec` (`batchio.go`) frames batches for a process and waits for
+  the answer to one batch before it sends the next:
+  - `delivery: lines` — one JSON array per stdin line, exactly one JSON array
+    per stdout line;
+  - `delivery: file` — `IO.SetSpool` writes the accumulating batch to an
+    NDJSON file while the previous one is processed; a long-running process
+    gets `{"input","output","items"}` lines and answers `{"ok":true}`; a
+    command containing `{batch.input}` is started once per batch
+    (`runPerBatch`). The files live in a `batch/` subdirectory of the node's
+    private temporary directory, which is removed when `Run` returns.
+- `cardinality: one-to-one` is checked per batch by the adapter (the runner
+  cannot know which outputs answer which batch).
+- `Engine.NewFunc` forces `maxWaitMs: 0` for a batch-mode function-like pipe:
+  a scalar call is never held back.
+
 ## Remote pipes (HTTP Pipe Protocol)
 
 **Client** — `adapter/httppipe`. A node whose manifest says
