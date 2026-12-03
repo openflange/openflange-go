@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"github.com/openflange/openflange-go/adapter"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -150,6 +151,7 @@ type nodeRun struct {
 	open atomic.Int32
 	// one-to-one enforcement
 	oneIn, oneOut *portStat
+	spool         adapter.SpoolSlot // batch mode: the adapter's hook into the slicer
 }
 
 func (n *nodeRun) addUsage(u map[string]any) {

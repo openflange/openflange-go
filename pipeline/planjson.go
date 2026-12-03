@@ -9,7 +9,8 @@ import (
 )
 
 // planJSON is the plan shape of the Pipeline specification, section 6.5
-// (schemas/plan-v0.1.schema.json), with additional members: `target`,
+// (schemas/plan-v0.1.schema.json; `batch` holds a node's effective batch
+// settings), with additional members: `target`,
 // `pipe`, `order` (node ids in execution order), `conversions`, and per node
 // `pipeId`, `implementation`, `language`, `grants`, `secrets` and `plan`
 // (the nested plan of a composite node).
@@ -42,6 +43,7 @@ type nodeJSON struct {
 	DiscardedOutputs []string              `json:"discardedOutputs,omitempty"`
 	Secrets          map[string]string     `json:"secrets,omitempty"`
 	Grants           *manifest.Permissions `json:"grants,omitempty"`
+	Batch            *manifest.Batch       `json:"batch,omitempty"`
 	Sub              *Plan                 `json:"plan,omitempty"`
 }
 
@@ -71,7 +73,7 @@ func (p *Plan) MarshalJSON() ([]byte, error) {
 	for _, n := range p.Nodes {
 		nj := &nodeJSON{Pipe: n.Pipe, Resolved: n.Resolved, PipeID: n.PipeID, Version: n.Version, Adapter: n.Adapter,
 			Implementation: n.Implementation, Language: n.Language, Location: string(n.Location), Parameters: n.Parameters,
-			EnabledInputs: []string{}, EnabledOutputs: []string{}, Sub: n.Sub}
+			EnabledInputs: []string{}, EnabledOutputs: []string{}, Batch: n.Batch, Sub: n.Sub}
 		if nj.Parameters == nil {
 			nj.Parameters = map[string]any{}
 		}

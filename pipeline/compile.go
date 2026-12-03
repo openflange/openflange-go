@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -74,6 +75,11 @@ type Options struct {
 	AssumeTargetGrants bool
 	// MaxDepth bounds composite nesting (default 32).
 	MaxDepth int
+	// Batch holds consumer-side batch settings for a pipe target, exactly
+	// like a node's `batch` in a pipeline file: they may only tighten what
+	// the pipe declares, and are E_PARAM for a target that does not declare
+	// batch mode (every composite pipe and pipeline file included).
+	Batch *manifest.BatchOverride
 }
 
 type compiler struct {
@@ -127,6 +133,10 @@ func Compile(ctx context.Context, target string, o Options) (*Plan, error) {
 		params := c.topParams(f.Parameters, f.ParameterOrder, func(name string) *errs.Error {
 			return errs.New(errs.Param, "").At(path, 0, 0)
 		})
+		if c.o.Batch != nil {
+			c.add(errs.New(errs.Param, "batch settings were given for %s, but a pipeline file does not declare batch mode", filepath.Base(path)).At(path, 0, 0).
+				WithHint("set `batch` on the nodes of the pipeline whose pipes declare batch mode"))
+		}
 		c.stack = append(c.stack, f.Path)
 		plan := c.file(f, nil, params, c.run, true, "", 0)
 		if plan != nil {
@@ -366,6 +376,10 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 	}
 	var plan *Plan
 	if m.Implementation.Type == manifest.ImplPipeline {
+		if c.o.Batch != nil {
+			c.add(errs.New(errs.Param, "batch settings were given for %s, but a composite pipe does not declare batch mode", m.ID).At(m.Path, 0, 0).
+				WithHint("only a pipe that declares `batch` in its manifest receives slices"))
+		}
 		c.checkRequires(m, m.Path, "requires")
 		need := RequiredPermissions(m)
 		if miss := c.run.Missing(need, m.Dir); len(miss) > 0 {
@@ -380,7 +394,7 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 	} else {
 		id := nodeIDFor(m)
 		def := &NodeDef{ID: id, Pipe: target, Inputs: map[string][]Source{}, Outputs: map[string]OutputControl{},
-			Parameters: map[string]Binding{}, manifest: m}
+			Parameters: map[string]Binding{}, manifest: m, Batch: c.o.Batch}
 		f := &File{Path: m.Path, Dir: c.o.BaseDir, Spec: Spec, doc: &safeyaml.Doc{File: m.Path}}
 		for _, name := range m.InputOrder {
 			if ext.inputs[name].enabled {
@@ -1013,6 +1027,30 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		}
 		for name, p := range n.Outputs {
 			spec.Outputs[name] = adapter.PortInfo{Kind: p.Kind, Enabled: p.Enabled, MediaType: p.MediaType}
+		}
+		// batch mode: effective settings, tighten-only, adapter support
+		bp := safeyaml.Join(st.path, "batch")
+		switch {
+		case m.Batch == nil && st.def.Batch != nil:
+			c.add(errf(errs.Param, bp, "node %q sets `batch`, but pipe %s does not declare batch mode", n.ID, m.ID).
+				WithHint("only a pipe that declares `batch` in its manifest receives slices; remove `batch` from the node (to group records with meaning use std:window)").WithNode(fullID))
+		case m.Batch != nil:
+			eff, berrs := m.Batch.Tighten(st.def.Batch, m.ID)
+			for _, e := range berrs {
+				le := errf(e.Code, safeyaml.Join(bp, e.Path), "node %q: %s", n.ID, e.Message)
+				le.Hint = e.Hint
+				c.add(le.WithNode(fullID))
+			}
+			if ba, ok := st.ad.(adapter.BatchAdapter); !ok || !ba.SupportsBatch(&m.Implementation) {
+				what := fmt.Sprintf("%q", m.Implementation.Type)
+				if m.Implementation.Language != "" {
+					what += fmt.Sprintf(" (%s)", m.Implementation.Language)
+				}
+				c.add(errf(errs.Unsupported, safeyaml.Join(st.path, "pipe"), "node %q: pipe %s declares batch mode, which this runner does not support for implementation type %s", n.ID, m.ID, what).
+					WithHint("the adapter for this implementation does not support batch mode (see `openflange version --capabilities`)").WithNode(fullID))
+			}
+			n.Batch = &eff
+			spec.Batch = &eff
 		}
 		n.Spec = spec
 		before := len(c.errs)

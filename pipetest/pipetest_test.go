@@ -590,3 +590,32 @@ func TestTimeout(t *testing.T) {
 	}, func(o *pipetest.Options) { o.Timeout = 300_000_000 }) // 300 ms
 	wantFail(t, res, "never finishes", "did not finish")
 }
+
+// A test may pin batch settings (test/v0.1 section 3.4): the same data must
+// give the same output under every slicing; loosening is an error of the test.
+func TestBatchPinning(t *testing.T) {
+	extra := map[string]string{
+		"pipes/sizes/OPENFLANGE.md": "---\nspec: openflange.org/pipe/v0.1\nid: sizes\nversion: 0.1.0\nbatch: {maxItems: 4}\ninputs: {in: {kind: values}}\noutputs: {out: {kind: values}}\n" +
+			"implementation: {type: script, language: starlark, path: s.star}\n---\n# Sizes\n\nImplements the [OpenFlange](https://openflange.org/) specification.\n",
+		"pipes/sizes/s.star": "def process_batch(items, params):\n    return [len(items)]\n",
+	}
+	res := runTests(t, "pipes/sizes", `
+  - name: declared
+    inputs: {in: {values: [1, 2, 3, 4, 5, 6]}}
+    expect: {outputs: {out: {values: [4, 2]}}}
+  - name: pinned to two
+    batch: {maxItems: 2}
+    inputs: {in: {values: [1, 2, 3, 4, 5, 6]}}
+    expect: {outputs: {out: {values: [2, 2, 2]}}}
+  - name: pinned to one
+    batch: {maxItems: 1, maxWaitMs: 0}
+    inputs: {in: {values: [1, 2, 3]}}
+    expect: {outputs: {out: {values: [1, 1, 1]}}}
+  - name: loosened
+    batch: {maxItems: 5}
+    inputs: {in: {values: [1]}}
+    expect: {outputs: {out: {values: [1]}}}
+`, extra, nil)
+	wantPass(t, res, "declared", "pinned to two", "pinned to one")
+	wantFail(t, res, "loosened", "E_PARAM")
+}

@@ -47,8 +47,12 @@ type Case struct {
 	Parameters map[string]any
 	Grants     manifest.Permissions
 	Trusted    bool
-	Inputs     map[string]*Input
-	Expect     Expect
+	// Batch pins the batch settings of the run (test/v0.1 section 3.4): the
+	// same expectations can be asserted under different slice sizes. Like a
+	// node's `batch`, it may only tighten what the target declares.
+	Batch  *manifest.BatchOverride
+	Inputs map[string]*Input
+	Expect Expect
 }
 
 // Input describes how one input port is fed.
@@ -123,7 +127,7 @@ func Load(path string) (*File, error) {
 	for i, tv := range tests {
 		tp := safeyaml.Index("tests", i)
 		tm := d.Map(tv, tp)
-		d.Known(tm, tp, true, "name", "description", "parameters", "grants", "trusted", "inputs", "expect")
+		d.Known(tm, tp, true, "name", "description", "parameters", "grants", "trusted", "batch", "inputs", "expect")
 		c := &Case{Name: d.Str(tm, tp, "name"), Line: doc.Pos(tp).Line, Inputs: map[string]*Input{}, Trusted: d.Bool(tm, tp, "trusted", false)}
 		if c.Name == "" {
 			c.Name = fmt.Sprintf("test %d", i+1)
@@ -141,6 +145,13 @@ func Load(path string) (*File, error) {
 				d.Errf(e.Code, safeyaml.Join(safeyaml.Join(tp, "grants"), e.Path), "%s", e.Message)
 			}
 			c.Grants = g
+		}
+		if bv, ok := tm["batch"]; ok {
+			b, berr := manifest.BatchOverrideFromValue(bv)
+			for _, e := range errs.Flatten(berr, errs.Manifest) {
+				d.Errf(e.Code, safeyaml.Join(safeyaml.Join(tp, "batch"), e.Path), "%s", e.Message)
+			}
+			c.Batch = b
 		}
 		ip := safeyaml.Join(tp, "inputs")
 		for name, iv := range d.Map(tm["inputs"], ip) {
@@ -427,7 +438,7 @@ func runCase(ctx context.Context, f *File, c *Case, o Options) Result {
 	}
 
 	copts := pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, EvalExpr: o.EvalExpr, Params: c.Parameters, BaseDir: dir,
-		Grants: c.Grants.Rebase(dir), Trusted: c.Trusted}
+		Grants: c.Grants.Rebase(dir), Trusted: c.Trusted, Batch: c.Batch}
 	for name, in := range c.Inputs {
 		if in.Disconnected {
 			copts.DisconnectedInputs = append(copts.DisconnectedInputs, name)

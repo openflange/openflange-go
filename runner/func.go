@@ -51,7 +51,15 @@ func NewFunc(ctx context.Context, m *manifest.Manifest, params map[string]any, o
 	if need := pipeline.RequiredPermissions(m); !need.IsZero() {
 		return nil, errs.New(errs.Permission, "pipe %q needs permissions and cannot be called as a function", m.ID)
 	}
-	plan, err := pipeline.CompileManifest(ctx, m, pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, Params: params, EvalExpr: o.EvalExpr})
+	popts := pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, Params: params, EvalExpr: o.EvalExpr}
+	if m.Batch != nil {
+		// A scalar call hands over one item and waits for its result, so a
+		// batch-mode pipe must never hold that item back: tighten maxWaitMs
+		// to 0 (each call is then a slice of one).
+		zero := 0
+		popts.Batch = &manifest.BatchOverride{MaxWaitMs: &zero}
+	}
+	plan, err := pipeline.CompileManifest(ctx, m, popts)
 	if err != nil {
 		return nil, err
 	}

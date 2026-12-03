@@ -65,6 +65,9 @@ type NodeDef struct {
 	Parameters map[string]Binding
 	Secrets    map[string]string // declared secret name → provider reference
 	Grants     manifest.Permissions
+	// Batch holds the node's batch settings, which may only tighten what the
+	// pipe declares (pipeline/v0.1 section 3.8). Nil when not written.
+	Batch *manifest.BatchOverride
 
 	manifest *manifest.Manifest // pre-resolved (synthetic single-pipe plans)
 }
@@ -292,7 +295,7 @@ func parseFrom(d *safeyaml.Decoder, v any, path string) []Source {
 func parseNode(d *safeyaml.Decoder, id string, v any, np string) *NodeDef {
 	n := &NodeDef{ID: id, Inputs: map[string][]Source{}, Outputs: map[string]OutputControl{}, Parameters: map[string]Binding{}}
 	m := d.Map(v, np)
-	d.Known(m, np, true, "pipe", "inputs", "outputs", "parameters", "grants", "secrets")
+	d.Known(m, np, true, "pipe", "inputs", "outputs", "parameters", "grants", "secrets", "batch")
 	n.Pipe = d.ReqStr(m, np, "pipe")
 	ip := safeyaml.Join(np, "inputs")
 	ins := d.Map(m["inputs"], ip)
@@ -326,6 +329,15 @@ func parseNode(d *safeyaml.Decoder, id string, v any, np string) *NodeDef {
 			d.Errs = append(d.Errs, ne)
 		}
 		n.Grants = g
+	}
+	if bv, ok := m["batch"]; ok {
+		b, berr := manifest.BatchOverrideFromValue(bv)
+		for _, e := range errs.Flatten(berr, errs.Manifest) {
+			ne := d.Doc.Errf(e.Code, safeyaml.Join(safeyaml.Join(np, "batch"), e.Path), "%s", e.Message)
+			ne.Hint = e.Hint
+			d.Errs = append(d.Errs, ne)
+		}
+		n.Batch = b
 	}
 	sp := safeyaml.Join(np, "secrets")
 	secrets := d.Map(m["secrets"], sp)

@@ -47,6 +47,9 @@ type Options struct {
 	PipeCapacity int
 	// RunID overrides the generated run id.
 	RunID string
+	// Clock drives the maxWaitMs timers of nodes in batch mode (default: real
+	// time). Tests inject a manual clock.
+	Clock stream.Clock
 }
 
 // TapPoint identifies where a batch was observed: a node output
@@ -333,6 +336,8 @@ type countingReader struct {
 	r    stream.Reader
 	stat *portStat
 	pipe *stream.Pipe
+	// batch mode: the slicer in front of the node
+	slicer *stream.Slicer
 }
 
 func (c *countingReader) Read(ctx context.Context) (stream.Batch, error) {
@@ -346,6 +351,10 @@ func (c *countingReader) Read(ctx context.Context) (stream.Batch, error) {
 }
 
 func (c *countingReader) CloseRead() {
+	if c.slicer != nil {
+		c.slicer.CloseRead() // stops its helper and closes the source
+		return
+	}
 	if c.pipe != nil {
 		c.pipe.CloseRead()
 	} else if rc, ok := c.r.(readCloser); ok {
@@ -364,6 +373,20 @@ func (c *countingWriter) Write(ctx context.Context, b stream.Batch) error {
 	}
 	c.stat.add(b)
 	return nil
+}
+
+// input builds the reader a node reads one input from: counted and, for a
+// node in batch mode, re-sliced by the delivery rule of the specification
+// (pipeline/v0.1 section 8.11). Items are counted when they are delivered to
+// the implementation. The per-slice check of `cardinality: one-to-one` is
+// the adapter's: only it knows which outputs answer which slice.
+func (r *run) input(nr *nodeRun, stat *portStat, src stream.Reader, pipe *stream.Pipe) stream.Reader {
+	b := nr.plan.Batch
+	if b == nil {
+		return &countingReader{r: src, stat: stat, pipe: pipe}
+	}
+	sl := stream.NewSlicer(src, b.MaxItems, b.MaxWait(), stream.SlicerOptions{Clock: r.opts.Clock, Spool: nr.spool.Call})
+	return &countingReader{r: sl, stat: stat, pipe: pipe, slicer: sl}
 }
 
 type consumer struct {
@@ -536,7 +559,7 @@ func (r *run) level(ctx context.Context, plan *pipeline.Plan, prefix string, ext
 		dst := nios[e.To.Node]
 		stat := dst.nr.ins[e.To.Port]
 		if direct != nil {
-			dst.ins[e.To.Port] = append(dst.ins[e.To.Port], &countingReader{r: direct, stat: stat})
+			dst.ins[e.To.Port] = append(dst.ins[e.To.Port], r.input(dst.nr, stat, direct, nil))
 			continue
 		}
 		if fan == nil {
@@ -551,7 +574,7 @@ func (r *run) level(ctx context.Context, plan *pipeline.Plan, prefix string, ext
 		r.mu.Unlock()
 		fan.cons = append(fan.cons, &consumer{w: p, pipe: p})
 		fan.grp.open++
-		dst.ins[e.To.Port] = append(dst.ins[e.To.Port], &countingReader{r: p, stat: stat, pipe: p})
+		dst.ins[e.To.Port] = append(dst.ins[e.To.Port], r.input(dst.nr, stat, p, p))
 	}
 
 	var wg sync.WaitGroup
@@ -580,6 +603,9 @@ func (r *run) level(ctx context.Context, plan *pipeline.Plan, prefix string, ext
 			aio.Diag = r.diag
 			aio.Usage = nr.addUsage
 			aio.Host = r
+			aio.Sliced = n.Batch != nil
+			aio.Clock = r.opts.Clock
+			aio.Spool = &nr.spool
 			nr.started.Store(time.Now().UnixNano())
 			nr.state.Store(Running)
 			err := safeRun(ctx, n, aio)

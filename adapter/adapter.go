@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openflange/openflange-go/errs"
@@ -64,6 +65,11 @@ type Node struct {
 	// (the working directory for a pipe run directly). Relative paths given
 	// as parameters (e.g. std:file-source `path`) resolve against it.
 	BaseDir string
+	// Batch holds the node's effective batch settings when its pipe declares
+	// batch mode (pipe/v0.1 section 5.7), nil otherwise. Under the runner the
+	// node's single input is then already delivered in slices: every Read of
+	// io.In(port) returns one slice of 1..Batch.MaxItems items (see IO.BatchIn).
+	Batch *manifest.Batch
 	// Sub is the compiled nested plan of a composite node (opaque here).
 	Sub any
 	// Prepared is adapter-private state produced by Adapter.Check, e.g. a
@@ -114,6 +120,24 @@ type ScalarAdapter interface {
 	Scalar(ctx context.Context, n *Node) (ScalarFunc, error)
 }
 
+// BatchAdapter is an optional interface of adapters that can run pipes in
+// batch mode (pipe/v0.1 section 5.7). The planner refuses a pipe that
+// declares `batch` with E_UNSUPPORTED when its adapter does not implement
+// the interface or reports false: a batch-mode pipe is never run unbatched.
+//
+// Batch mode exists for implementations outside the runner: subprocesses
+// (adapter/exec) and scripts (adapter/starlark). Builtins cannot declare it —
+// a Go implementation already reads stream.Batch values and controls its own
+// reads; one that wants size-or-wait grouping calls stream.NewSlicer itself.
+//
+// The runner does the slicing: an adapter that reports true reads
+// io.BatchIn(n) (or simply io.In of the single input), must hand every batch
+// it reads to the implementation as one slice, and enforces
+// `cardinality: one-to-one` per slice.
+type BatchAdapter interface {
+	SupportsBatch(impl *manifest.Implementation) bool
+}
+
 // PermissionDeriver is an optional interface of adapters whose nodes need
 // permissions that depend on parameters.
 type PermissionDeriver interface {
@@ -146,7 +170,14 @@ type IO struct {
 	Usage func(map[string]any)
 	// Host is the runner (nil in bare unit tests).
 	Host Host
-	node string
+	// Sliced is set by the runner for a node in batch mode: the node's input
+	// is already delivered in slices (see BatchIn).
+	Sliced bool
+	// Clock drives batch-mode waits created by BatchIn (default: real time).
+	Clock stream.Clock
+	// Spool is the runner's hook slot for SetSpool (nil in a bare IO).
+	Spool *SpoolSlot
+	node  string
 }
 
 // NewIO builds an IO. Ports absent from the maps are disconnected/disabled.
@@ -161,6 +192,56 @@ func (io *IO) In(port string) stream.Reader {
 		return rs[0]
 	}
 	return stream.Empty()
+}
+
+// SpoolSlot holds the function that receives the items of a batch-mode
+// node's slices while they accumulate (see IO.SetSpool).
+type SpoolSlot struct {
+	f atomic.Pointer[func(slice int, items []stream.Item) error]
+}
+
+// Call forwards to the registered function, if any. It has the signature of
+// stream.SlicerOptions.Spool.
+func (s *SpoolSlot) Call(slice int, items []stream.Item) error {
+	if f := s.f.Load(); f != nil {
+		return (*f)(slice, items)
+	}
+	return nil
+}
+
+// SetSpool registers f to receive the items of every slice of the node's
+// batched input as they accumulate — in order, before the slice is returned
+// by BatchIn's reader, also while the previous slice is still being
+// processed. An adapter that delivers slices as files uses it to write the
+// next file ahead of time. It must be called before the first Read.
+func (io *IO) SetSpool(f func(slice int, items []stream.Item) error) {
+	if io.Spool == nil {
+		io.Spool = &SpoolSlot{}
+	}
+	io.Spool.f.Store(&f)
+}
+
+// BatchIn returns the single input of a node in batch mode as a stream of
+// slices: every Read returns between 1 and n.Batch.MaxItems consecutive
+// items, by the delivery rule of the specification (full, waited
+// n.Batch.MaxWaitMs since the first pending item, or end of input; see
+// stream.Slicer). Under the runner the input is already sliced and is
+// returned as it is; in a bare IO (unit tests of an adapter)
+// the reader is wrapped here. For a node that is not in batch mode it
+// returns the plain reader of the node's first input.
+func (io *IO) BatchIn(n *Node) stream.Reader {
+	port := ""
+	if len(n.Manifest.InputOrder) > 0 {
+		port = n.Manifest.InputOrder[0]
+	}
+	in := io.In(port)
+	if n.Batch == nil || io.Sliced {
+		return in
+	}
+	if io.Spool == nil {
+		io.Spool = &SpoolSlot{}
+	}
+	return stream.NewSlicer(in, n.Batch.MaxItems, n.Batch.MaxWait(), stream.SlicerOptions{Clock: io.Clock, Spool: io.Spool.Call})
 }
 
 // Ins returns the readers of a (variadic) input port in declaration order.
@@ -272,7 +353,9 @@ type Capability struct {
 	Language  string   `json:"language,omitempty"` // for expression/script
 	Location  Location `json:"location"`
 	Available bool     `json:"available"`
-	Detail    string   `json:"detail,omitempty"` // e.g. interpreter path or why unavailable
+	// Batch reports that pipes of this implementation can declare batch mode.
+	Batch  bool   `json:"batch,omitempty"`
+	Detail string `json:"detail,omitempty"` // e.g. interpreter path or why unavailable
 }
 
 // Capabilities is the capability report of a runner

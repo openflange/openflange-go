@@ -100,6 +100,10 @@ type Node struct {
 	// part of a plan.
 	Secrets map[string]string    `json:"secrets,omitempty"`
 	Grants  manifest.Permissions `json:"grants,omitzero"`
+	// Batch holds the effective batch settings of a node whose pipe declares
+	// batch mode: the declared values with the node's `batch` applied. Nil
+	// for every other node.
+	Batch *manifest.Batch `json:"batch,omitempty"`
 	// Sub is the nested plan of a composite node.
 	Sub *Plan `json:"plan,omitempty"`
 

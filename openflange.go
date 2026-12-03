@@ -52,9 +52,10 @@ func New() *Engine {
 	reg.Register(exec.New())
 	reg.Register(composite.New())
 	reg.Register(httppipe.New())
-	reg.SetFeature("multi-port", true)  // additional ports of executables over loopback HTTP
-	reg.SetFeature("http-client", true) // `type: http` pipes and https:// pipe references
-	reg.SetFeature("http-server", true) // package httpserver / `openflange serve`
+	reg.SetFeature(manifest.FeatureBatch, true) // batch mode: Starlark scripts and executables (lines and file delivery)
+	reg.SetFeature("multi-port", true)          // additional ports of executables over loopback HTTP
+	reg.SetFeature("http-client", true)         // `type: http` pipes and https:// pipe references
+	reg.SetFeature("http-server", true)         // package httpserver / `openflange serve`
 	return &Engine{Registry: reg, Resolver: &pipeline.BasicResolver{Registry: reg}}
 }
 
@@ -79,6 +80,9 @@ type CompileOptions struct {
 	// AssumeTargetGrants validates a pipe as if its consumer granted exactly
 	// what the pipe itself declares (used by `openflange validate <pipe>`).
 	AssumeTargetGrants bool
+	// Batch holds consumer-side batch settings for a pipe target (the
+	// equivalent of a node's `batch` in a pipeline file): tighten only.
+	Batch *manifest.BatchOverride
 	// Env and Secrets override the environment / secret providers.
 	Env     func(string) (string, bool)
 	Secrets func(string) (string, bool)
@@ -87,7 +91,7 @@ type CompileOptions struct {
 func (e *Engine) options(o CompileOptions) pipeline.Options {
 	return pipeline.Options{Registry: e.Registry, Resolver: e.Resolver, Params: o.Params, Grants: o.Grants, Trusted: o.Trusted,
 		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly, AssumeTargetGrants: o.AssumeTargetGrants, CoerceParams: o.CoerceParams, BaseDir: o.BaseDir,
-		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr}
+		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr, Batch: o.Batch}
 }
 
 // EvalExpr evaluates a `$expr` parameter binding: a Starlark expression over
