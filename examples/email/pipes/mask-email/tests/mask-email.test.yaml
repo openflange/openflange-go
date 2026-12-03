@@ -77,9 +77,9 @@ tests:
         email: {values: ["b*b@example.com"]}
         rejected:
           values:
-            - {value: "no-at-sign", reason: "missing @"}
-            - {value: "two@@example.com", reason: "more than one @"}
-            - {value: "a@b@example.com", reason: "more than one @"}
+            - {value: "no-at-sign", reason: "expected exactly one @"}
+            - {value: "two@@example.com", reason: "expected exactly one @"}
+            - {value: "a@b@example.com", reason: "expected exactly one @"}
             - {value: "@example.com", reason: "empty local part"}
             - {value: "alice@", reason: "empty domain"}
             - {value: "al ice@example.com", reason: "contains whitespace"}
@@ -121,7 +121,7 @@ tests:
       email: {values: ["alice@example.com"]}
     expect:
       status: failed
-      error: {code: E_PARAM}
+      error: {code: E_RUNTIME}
 
   - name: empty character is rejected
     parameters: {character: ""}
@@ -129,7 +129,7 @@ tests:
       email: {values: ["alice@example.com"]}
     expect:
       status: failed
-      error: {code: E_PARAM}
+      error: {code: E_RUNTIME}
 
   - name: empty input stream
     inputs:

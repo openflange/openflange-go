@@ -62,6 +62,16 @@ type Options struct {
 	// ValidateOnly tolerates unavailable secret values (plans are for
 	// inspection, not execution).
 	ValidateOnly bool
+	// CoerceParams converts string values in Params to the declared type
+	// (verbatim for string parameters, parsed as JSON otherwise): the rule
+	// for `--param k=v` on the command line.
+	CoerceParams bool
+	// BaseDir is the directory against which a directly-run pipe resolves
+	// relative path parameters (default: the working directory).
+	BaseDir string
+	// AssumeTargetGrants treats a pipe target as if its consumer granted what
+	// the pipe itself needs (validation of a pipe in isolation).
+	AssumeTargetGrants bool
 	// MaxDepth bounds composite nesting (default 32).
 	MaxDepth int
 }
@@ -108,6 +118,11 @@ func Compile(ctx context.Context, target string, o Options) (*Plan, error) {
 		if f.Spec == "" {
 			c.add(errs.New(errs.Manifest, "a standalone pipeline file needs `spec: %s`", Spec).At(path, 1, 1).
 				WithHint("add `spec: %s` as the first line", Spec))
+		}
+		if len(c.errs) > 0 {
+			// The file does not match the pipeline schema; graph checks on
+			// a malformed document would only add follow-on noise.
+			return c.finish(nil)
 		}
 		params := c.topParams(f.Parameters, f.ParameterOrder, func(name string) *errs.Error {
 			return errs.New(errs.Param, "").At(path, 0, 0)
@@ -158,6 +173,9 @@ func newCompiler(ctx context.Context, o *Options) (*compiler, error) {
 	}
 	c := &compiler{ctx: ctx, o: *o}
 	cwd, _ := os.Getwd()
+	if c.o.BaseDir == "" {
+		c.o.BaseDir = cwd
+	}
 	c.run = o.Grants.Rebase(cwd)
 	if o.Trusted {
 		c.run = manifest.All()
@@ -268,7 +286,9 @@ func (c *compiler) topParams(decl map[string]*manifest.Parameter, order []string
 			}
 			continue
 		}
-		v = coerce(p, v)
+		if c.o.CoerceParams {
+			v = coerce(p, v)
+		}
 		nv, perr := p.Check(v)
 		if perr != nil {
 			c.add(at(errs.New(errs.Param, "parameter %q: %s", name, perr.Message), name))
@@ -323,6 +343,9 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 		return errs.New(errs.Param, "").At(m.Path, 0, 0)
 	})
 	ext := c.externalFromManifest(m, true)
+	if c.o.AssumeTargetGrants {
+		c.run = c.run.Union(RequiredPermissions(m).Rebase(m.Dir))
+	}
 	var plan *Plan
 	if m.Implementation.Type == manifest.ImplPipeline {
 		c.checkRequires(m, m.Path, "requires")
@@ -340,7 +363,7 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 		id := nodeIDFor(m)
 		def := &NodeDef{ID: id, Pipe: target, Inputs: map[string][]Source{}, Outputs: map[string]OutputControl{},
 			Parameters: map[string]Binding{}, manifest: m}
-		f := &File{Path: m.Path, Dir: m.Dir, Spec: Spec, doc: &safeyaml.Doc{File: m.Path}}
+		f := &File{Path: m.Path, Dir: c.o.BaseDir, Spec: Spec, doc: &safeyaml.Doc{File: m.Path}}
 		for _, name := range m.InputOrder {
 			if ext.inputs[name].enabled {
 				def.Inputs[name] = []Source{{Raw: "inputs." + name, Port: name}}
@@ -514,7 +537,7 @@ func (c *compiler) loadSub(m *manifest.Manifest, file, yamlPath string) (*File, 
 	}
 	f, perr := Load(abs)
 	c.errs = append(c.errs, errs.Flatten(perr, errs.Manifest)...)
-	if f == nil {
+	if f == nil || perr != nil {
 		return nil, ""
 	}
 	if len(f.Parameters) > 0 {
@@ -612,12 +635,9 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		if src.Node == "" {
 			if _, ok := ext.inputs[src.Port]; !ok {
 				if ext.inferred {
+					// spec (pipeline 3.6): an inferred input is a required,
+					// untyped input of kind records
 					p := &manifest.Port{Name: src.Port, Kind: stream.Records, Required: true}
-					if consumer != nil {
-						cp := *consumer
-						cp.Name, cp.Required, cp.Variadic, cp.Description = src.Port, true, false, ""
-						p = &cp
-					}
 					ext.inputs[src.Port] = &extPort{port: p, enabled: true}
 					ext.inOrder = append(ext.inOrder, src.Port)
 				} else {
@@ -682,6 +702,19 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 				if len(srcs) > 1 && !decl.Variadic {
 					c.add(errf(errs.Duplicate, ip, "input %q of node %q has %d producers; a non-variadic input has exactly one", port, def.ID, len(srcs)).
 						WithHint("combine the producers with an explicit `std:merge` node and connect its output here"))
+					continue
+				}
+				seenSrc := map[string]bool{}
+				dupSrc := false
+				for _, src := range srcs {
+					if src.bad == nil && seenSrc[src.Raw] {
+						c.add(errf(errs.Duplicate, ip, "input %q of node %q lists the producer `%s` twice", port, def.ID, src.Raw).
+							WithHint("list each producer once; to read a stream twice, broadcast it to two different inputs"))
+						dupSrc = true
+					}
+					seenSrc[src.Raw] = true
+				}
+				if dupSrc {
 					continue
 				}
 			}
@@ -897,7 +930,10 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		fullID := prefix + n.ID
 		n.Parameters = c.nodeParams(st, params, f, errf)
 		// grants
-		own := st.def.Grants.Rebase(f.Dir)
+		// Relative filesystem grants are accepted relative to the pipeline
+		// file and, mirroring the pipe's own declaration, relative to the
+		// pipe's manifest.
+		own := st.def.Grants.Rebase(f.Dir).Union(st.def.Grants.Rebase(m.Dir))
 		if !unlimited {
 			if over := own.Exceeds(ceiling.Union(c.run)); len(over) > 0 {
 				c.add(errf(errs.Permission, safeyaml.Join(st.path, "grants"), "node %q is granted more than its enclosing pipe was granted: %s", n.ID, strings.Join(over, "; ")).
@@ -911,6 +947,9 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		}
 		n.Grants = eff
 		need := RequiredPermissions(m)
+		if pd, ok := st.ad.(adapter.PermissionDeriver); ok {
+			need = need.Union(pd.DerivedPermissions(m, adapter.Params(n.Parameters), f.Dir))
+		}
 		if miss := eff.Missing(need, m.Dir); len(miss) > 0 {
 			e := permissionError(m.ID, miss)
 			le := errf(e.Code, st.path, "node %q: %s", n.ID, e.Message)
@@ -949,7 +988,7 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 			}
 			n.Secrets[name] = "***"
 		}
-		spec := &adapter.Node{ID: fullID, Manifest: m, Params: adapter.Params(n.Parameters), Secrets: secrets, Grants: eff,
+		spec := &adapter.Node{ID: fullID, Manifest: m, Params: adapter.Params(n.Parameters), Secrets: secrets, Grants: eff, BaseDir: f.Dir,
 			Inputs: map[string]adapter.PortInfo{}, Outputs: map[string]adapter.PortInfo{}}
 		for name, p := range n.Inputs {
 			spec.Inputs[name] = adapter.PortInfo{Kind: p.Kind, Enabled: p.Enabled, MediaType: p.MediaType, Producers: p.Producers}
@@ -1112,6 +1151,9 @@ func (c *compiler) nodeParams(st *nodeState, enclosing map[string]any, f *File,
 	pp := safeyaml.Join(st.path, "parameters")
 	for _, name := range sortedKeys(st.def.Parameters) {
 		b := st.def.Parameters[name]
+		if b.bad {
+			continue
+		}
 		at := safeyaml.Join(pp, name)
 		decl, ok := m.Parameters[name]
 		if !ok {

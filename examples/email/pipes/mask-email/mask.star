@@ -1,45 +1,44 @@
-# mask-email: masks the middle of the local part of an e-mail address.
-# Contract: see OPENFLANGE.md next to this file. Lengths are in Unicode
-# code points (Starlark strings are UTF-8; elems via codepoints()).
+# SPDX-License-Identifier: Apache-2.0
+# mask-email: masks the local part of an email address (reference fixture,
+# contract baseline section 10). All lengths are in Unicode code points.
 
-def _reason(item):
-    """Returns why item is not a valid address, or None if it is valid."""
+def _invalid(item):
+    """Returns the rejection reason, or None when the item is a valid address."""
     if type(item) != "string":
         return "not a string"
+    if item.count("@") != 1:
+        return "expected exactly one @"
+    local, _, domain = item.rpartition("@")
+    if local == "":
+        return "empty local part"
+    if domain == "":
+        return "empty domain"
     for c in item.codepoints():
         if c.isspace():
             return "contains whitespace"
-    n = item.count("@")
-    if n == 0:
-        return "missing @"
-    if n > 1:
-        return "more than one @"
-    at = item.rfind("@")
-    if at == 0:
-        return "empty local part"
-    if at == len(item) - 1:
-        return "empty domain"
     return None
 
 def process(item, params):
-    ch = params["character"]
-    if len(list(ch.codepoints())) != 1:
-        fail("E_PARAM: parameter `character` must be exactly one Unicode code point")
+    character = params["character"]
+    if len(list(character.codepoints())) != 1:
+        fail("parameter character must be exactly one Unicode code point")
 
-    reason = _reason(item)
+    reason = _invalid(item)
     if reason != None:
-        if enabled("rejected"):
-            emit("rejected", {"value": item, "reason": reason})
-            return None
-        fail("invalid e-mail address (%s) and output `rejected` is not connected" % reason)
+        # Record-level errors are data. If `rejected` is not connected this
+        # emit fails the run (E_RUNTIME): invalid items are never dropped.
+        emit("rejected", {"value": item, "reason": reason})
+        return None
 
-    at = item.rfind("@")
-    local = list(item[:at].codepoints())
-    domain = item[at:]
+    local, _, domain = item.rpartition("@")
+    cps = list(local.codepoints())
+    n = len(cps)
     first = params["preserveFirst"]
     last = params["preserveLast"]
-    n = len(local)
-    if n <= first + last:
-        # short local part: never reveal it entirely
-        return ch * n + domain
-    return "".join(local[:first]) + ch * (n - first - last) + "".join(local[n - last:]) + domain
+    if n > first + last:
+        masked = "".join(cps[:first]) + character * (n - first - last) + "".join(cps[n - last:])
+    else:
+        # Short local part: never reveal it entirely.
+        masked = character * n
+    emit("email", masked + "@" + domain)
+    return None

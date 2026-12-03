@@ -42,6 +42,9 @@ type Options struct {
 	File       string    // reported in error locations
 	LineOffset int       // added to every line (frontmatter inside Markdown)
 	Code       errs.Code // error code for violations; default E_MANIFEST
+	// ExactNumbers keeps non-integer numbers written in JSON number syntax
+	// as json.Number literals instead of float64, so no digit is lost.
+	ExactNumbers bool
 }
 
 // Parse parses one YAML document under the safe profile.
@@ -214,6 +217,14 @@ func (c *conv) scalar(n *yaml.Node, path string) (any, error) {
 		}
 		if math.IsInf(f, 0) || math.IsNaN(f) {
 			return nil, c.errAt(n, path, "non-finite number %q is not allowed", n.Value)
+		}
+		if c.o.ExactNumbers {
+			if json.Valid([]byte(n.Value)) {
+				return json.Number(n.Value), nil
+			}
+			if strconv.FormatFloat(f, 'g', -1, 64) != strings.ToLower(n.Value) && len(n.Value) > 15 {
+				return nil, c.errAt(n, path, "number %q cannot be represented exactly; write it in JSON number syntax", n.Value)
+			}
 		}
 		return f, nil
 	default: // !!str, !!timestamp (the core schema has no timestamp type)

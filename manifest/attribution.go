@@ -9,6 +9,7 @@ var (
 	commentRe  = regexp.MustCompile(`(?s)<!--.*?(-->|\z)`)
 	fenceRe    = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 	linkTailRe = regexp.MustCompile(`\]\(\s*<?https://openflange\.org/>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`)
+	listRe     = regexp.MustCompile(`^ {0,3}([-*+]|\d{1,9}[.)])( |$)`)
 	autoRe     = regexp.MustCompile(`<https://openflange\.org/>`)
 	refDefRe   = regexp.MustCompile(`(?m)^ {0,3}\[([^\]]+)\]:\s*<?https://openflange\.org/>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$`)
 )
@@ -66,6 +67,7 @@ func stripInvisible(body string) string {
 	body = commentRe.ReplaceAllString(body, "")
 	var out []string
 	fence := ""
+	prevBlank, inIndented, inList := true, false, false
 	for _, line := range strings.Split(body, "\n") {
 		if fence != "" {
 			t := strings.TrimSpace(line)
@@ -76,8 +78,25 @@ func stripInvisible(body string) string {
 		}
 		if m := fenceRe.FindStringSubmatch(line); m != nil {
 			fence = m[1]
+			prevBlank, inIndented = false, false
 			continue
 		}
+		// indented code block: 4+ columns of indentation, starting after a
+		// blank line (it cannot interrupt a paragraph) and not continuing a
+		// list item
+		blank := strings.TrimSpace(line) == ""
+		indented := strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
+		if indented && !blank && (inIndented || (prevBlank && !inList)) {
+			inIndented = true
+			continue
+		}
+		if !blank {
+			inIndented = false
+			if !indented {
+				inList = listRe.MatchString(line)
+			}
+		}
+		prevBlank = blank
 		out = append(out, line)
 	}
 	return stripCodeSpans(strings.Join(out, "\n"))

@@ -93,7 +93,7 @@ one-to-one.
 
 | name | type | default | bounds |
 |---|---|---|---|
-| `character` | string | `*` | exactly one Unicode code point (otherwise `E_PARAM`) |
+| `character` | string | `*` | exactly one Unicode code point (otherwise the run fails) |
 | `preserveFirst` | integer | 1 | 0 … 8 |
 | `preserveLast` | integer | 1 | 0 … 8 |
 
@@ -104,7 +104,7 @@ one-to-one.
 | `alice@example.com` | `a***e@example.com` |
 | `ab@x.io` | `**@x.io` |
 | `ünïcödé@example.com` | `ü*****é@example.com` |
-| `not-an-address` | rejected: `missing @` |
+| `not-an-address` | rejected: `expected exactly one @` |
 
 ```sh
 printf '"alice@example.com"\n' | openflange run ./pipes/mask-email

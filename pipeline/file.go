@@ -106,6 +106,7 @@ type Binding struct {
 	Kind  BindingKind
 	Value any    // literal value
 	Name  string // parameter name, env name or expression
+	bad   bool   // malformed; an error was reported at parse time
 }
 
 // ParseSource parses the `<source>` grammar. Errors are E_REF or E_DIRECTION.
@@ -116,7 +117,8 @@ func ParseSource(s string) (Source, *errs.Error) {
 	case len(parts) == 2 && parts[0] == "inputs" && manifest.ValidPortName(parts[1]):
 		src.Port = parts[1]
 		return src, nil
-	case len(parts) == 3 && parts[1] == "outputs" && nodeIDRe.MatchString(parts[0]) && manifest.ValidPortName(parts[2]):
+	case len(parts) == 3 && parts[1] == "outputs" && parts[0] != "" && manifest.ValidPortName(parts[2]):
+		// the node id is checked against the declared nodes by the compiler
 		src.Node, src.Port = parts[0], parts[2]
 		return src, nil
 	case len(parts) == 3 && parts[1] == "inputs":
@@ -188,11 +190,7 @@ func Parse(data []byte, file string) (*File, error) {
 	d.Known(root, "", true, "spec", "parameters", "nodes", "outputs")
 	f.Spec = d.Str(root, "", "spec")
 	if f.Spec != "" && f.Spec != Spec {
-		code := errs.Manifest
-		if strings.HasPrefix(f.Spec, "openflange.org/pipeline/") {
-			code = errs.Unsupported
-		}
-		d.Errf(code, "spec", "unsupported spec %q; this implementation supports %q", f.Spec, Spec)
+		d.Errf(errs.Manifest, "spec", "unsupported spec %q; this implementation supports %q", f.Spec, Spec)
 	}
 	if pv, ok := root["parameters"]; ok && pv != nil {
 		params, order, perr := manifest.ParametersFromValue(pv, doc.Keys("parameters"))
@@ -206,6 +204,8 @@ func Parse(data []byte, file string) (*File, error) {
 	nodes := d.Map(root["nodes"], "nodes")
 	if _, has := root["nodes"]; !has {
 		d.Errf(errs.Manifest, "", "missing required key %q", "nodes")
+	} else if len(nodes) == 0 {
+		d.Errf(errs.Manifest, "nodes", "a pipeline needs at least one node")
 	}
 	for _, id := range doc.Keys("nodes") {
 		np := safeyaml.Join("nodes", id)
@@ -225,6 +225,11 @@ func Parse(data []byte, file string) (*File, error) {
 		op := safeyaml.Join("outputs", name)
 		if !manifest.ValidPortName(name) {
 			d.Errf(errs.Manifest, op, "invalid output name %q", name)
+		}
+		if _, isStr := outs[name].(string); isStr {
+			d.Errs = append(d.Errs, doc.Errf(errs.Manifest, op, "pipeline output %q must use the object form", name).
+				WithHint("write `%s: {from: %s}` (the shorthand string is only defined for node inputs)", name, outs[name]))
+			continue
 		}
 		srcs := parseFrom(d, outs[name], op)
 		if len(srcs) != 1 {
@@ -347,7 +352,17 @@ func parseNode(d *safeyaml.Decoder, id string, v any, np string) *NodeDef {
 
 func parseBinding(d *safeyaml.Decoder, v any, path string) Binding {
 	m, ok := v.(map[string]any)
-	if !ok || len(m) != 1 {
+	if !ok {
+		return Binding{Kind: BindLiteral, Value: v}
+	}
+	if len(m) != 1 {
+		for k := range m {
+			if strings.HasPrefix(k, "$") {
+				d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, path, "an object with the `$`-prefixed key %q is not a valid parameter value", k).
+					WithHint("a binding is an object with exactly one key: `$param`, `$env` or `$expr`"))
+				return Binding{Kind: BindLiteral, Value: nil, bad: true}
+			}
+		}
 		return Binding{Kind: BindLiteral, Value: v}
 	}
 	for k, bv := range m {
@@ -358,17 +373,17 @@ func parseBinding(d *safeyaml.Decoder, v any, path string) Binding {
 		kind, known := map[string]BindingKind{"$param": BindParam, "$env": BindEnv, "$expr": BindExpr}[k]
 		switch {
 		case k == "$secret":
-			d.Errs = append(d.Errs, d.Doc.Errf(errs.Param, path, "secrets are never parameters").
+			d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, path, "secrets are never parameters").
 				WithHint("declare it under the node's `secrets:` as `{$secret: REF}`; it is delivered out of band"))
 		case !known:
-			d.Errs = append(d.Errs, d.Doc.Errf(errs.Param, path, "unknown parameter binding %q", k).
+			d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, path, "unknown parameter binding %q", k).
 				WithHint("bindings are `{$param: name}`, `{$env: NAME}` and `{$expr: \"<starlark>\"}`"))
 		case !isStr || s == "":
-			d.Errf(errs.Param, path, "%s needs a non-empty string", k)
+			d.Errf(errs.Manifest, path, "%s needs a non-empty string", k)
 		default:
 			return Binding{Kind: kind, Name: s}
 		}
-		return Binding{Kind: BindLiteral, Value: nil}
+		return Binding{Kind: BindLiteral, Value: nil, bad: true}
 	}
 	return Binding{Kind: BindLiteral, Value: v}
 }

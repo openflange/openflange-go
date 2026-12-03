@@ -165,6 +165,12 @@ type Parameter struct {
 	Enum        []any    `json:"enum,omitempty"`
 	Minimum     *float64 `json:"minimum,omitempty"`
 	Maximum     *float64 `json:"maximum,omitempty"`
+	// MinLength and MaxLength bound string values, in Unicode code points;
+	// Pattern is an RE2 regular expression the string must match.
+	MinLength *int   `json:"minLength,omitempty"`
+	MaxLength *int   `json:"maxLength,omitempty"`
+	Pattern   string `json:"pattern,omitempty"`
+	pattern   *regexp.Regexp
 }
 
 // Implementation is the discriminated implementation binding.

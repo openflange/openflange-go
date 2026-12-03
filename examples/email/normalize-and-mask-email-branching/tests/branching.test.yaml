@@ -17,7 +17,7 @@ tests:
         masked: {values: ["a***e@example.com", "*@y.z"]}
         normalized: {values: ["alice@example.com", "not an address", "x@y.z"]}
         rejected:
-          values: [{value: "not an address", reason: "contains whitespace"}]
+          values: [{value: "not an address", reason: "expected exactly one @"}]
   - name: without a rejected consumer an invalid address fails the run
     inputs:
       email: {values: ["missing-at"]}

@@ -228,9 +228,9 @@ func (d *decoder) num() (sl.Value, error) {
 	if err != nil && !math.IsInf(f, 0) {
 		return nil, d.fail("invalid number")
 	}
-	if math.IsInf(f, 0) {
-		return nil, errs.New(errs.Format, "number %s is outside the float64 range and cannot be computed on in Starlark", lit)
-	}
+	// A literal beyond the float64 range is ±infinity inside Starlark. Items
+	// passed through unchanged keep their original bytes; writing the
+	// infinite value back out fails (non-finite floats are not JSON).
 	return sl.Float(f), nil
 }
 

@@ -67,6 +67,13 @@ type CompileOptions struct {
 	DisconnectedInputs []string
 	// ValidateOnly tolerates unavailable secrets.
 	ValidateOnly bool
+	// CoerceParams parses string parameter values as the CLI does.
+	CoerceParams bool
+	// BaseDir resolves relative path parameters of a directly-run pipe.
+	BaseDir string
+	// AssumeTargetGrants validates a pipe as if its consumer granted exactly
+	// what the pipe itself declares (used by `openflange validate <pipe>`).
+	AssumeTargetGrants bool
 	// Env and Secrets override the environment / secret providers.
 	Env     func(string) (string, bool)
 	Secrets func(string) (string, bool)
@@ -74,7 +81,7 @@ type CompileOptions struct {
 
 func (e *Engine) options(o CompileOptions) pipeline.Options {
 	return pipeline.Options{Registry: e.Registry, Resolver: e.Resolver, Params: o.Params, Grants: o.Grants, Trusted: o.Trusted,
-		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly,
+		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly, AssumeTargetGrants: o.AssumeTargetGrants, CoerceParams: o.CoerceParams, BaseDir: o.BaseDir,
 		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr}
 }
 

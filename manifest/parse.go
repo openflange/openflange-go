@@ -3,11 +3,14 @@ package manifest
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/openflange/openflange-go/errs"
@@ -178,11 +181,7 @@ func decodeManifest(d *safeyaml.Decoder, root map[string]any) *Manifest {
 	}
 	m.Spec = d.ReqStr(root, "", "spec")
 	if m.Spec != "" && m.Spec != Spec {
-		code := errs.Manifest
-		if strings.HasPrefix(m.Spec, "openflange.org/pipe/") {
-			code = errs.Unsupported
-		}
-		d.Errf(code, "spec", "unsupported spec %q; this implementation supports %q", m.Spec, Spec)
+		d.Errf(errs.Manifest, "spec", "unsupported spec %q; this implementation supports %q", m.Spec, Spec)
 	}
 	m.ID = d.ReqStr(root, "", "id")
 	if m.ID != "" && !ValidID(m.ID) {
@@ -398,7 +397,7 @@ func decodeParameters(d *safeyaml.Decoder, v any, path string) (map[string]*Para
 			d.Errf(errs.Manifest, pp, "invalid parameter name %q: start with a letter, then letters, digits or underscores (max 64)", name)
 		}
 		m := d.Map(pm[name], pp)
-		d.Known(m, pp, true, "type", "default", "required", "description", "enum", "minimum", "maximum")
+		d.Known(m, pp, true, "type", "default", "required", "description", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern")
 		p := &Parameter{Name: name, Type: d.Str(m, pp, "type"), Required: d.Bool(m, pp, "required", false), Description: d.Str(m, pp, "description")}
 		out[name] = p
 		if p.Type == "" {
@@ -410,10 +409,35 @@ func decodeParameters(d *safeyaml.Decoder, v any, path string) (map[string]*Para
 			continue
 		}
 		if ev, ok := m["enum"]; ok && ev != nil {
-			if l, ok := ev.([]any); ok {
+			if l, ok := ev.([]any); ok && len(l) > 0 {
 				p.Enum = l
 			} else {
-				d.Errf(errs.Manifest, safeyaml.Join(pp, "enum"), "enum must be a list")
+				d.Errf(errs.Manifest, safeyaml.Join(pp, "enum"), "enum must be a non-empty list")
+			}
+		}
+		for _, b := range []struct {
+			key string
+			dst **int
+		}{{"minLength", &p.MinLength}, {"maxLength", &p.MaxLength}} {
+			if bv, ok := m[b.key]; ok && bv != nil {
+				n, ok := bv.(int64)
+				if !ok || n < 0 || p.Type != "string" {
+					d.Errf(errs.Manifest, safeyaml.Join(pp, b.key), "%s must be a non-negative integer on a string parameter", b.key)
+					continue
+				}
+				ni := int(n)
+				*b.dst = &ni
+			}
+		}
+		if p.MinLength != nil && p.MaxLength != nil && *p.MinLength > *p.MaxLength {
+			d.Errf(errs.Manifest, pp, "minLength %d is greater than maxLength %d", *p.MinLength, *p.MaxLength)
+		}
+		if pat := d.Str(m, pp, "pattern"); pat != "" {
+			re, err := regexp.Compile(pat)
+			if err != nil || p.Type != "string" {
+				d.Errf(errs.Manifest, safeyaml.Join(pp, "pattern"), "pattern must be a valid regular expression (RE2 syntax) on a string parameter")
+			} else {
+				p.Pattern, p.pattern = pat, re
 			}
 		}
 		for _, b := range []struct {
@@ -429,6 +453,9 @@ func decodeParameters(d *safeyaml.Decoder, v any, path string) (map[string]*Para
 				*b.dst = &f
 			}
 		}
+		if p.Minimum != nil && p.Maximum != nil && *p.Minimum > *p.Maximum {
+			d.Errf(errs.Manifest, pp, "minimum %v is greater than maximum %v", *p.Minimum, *p.Maximum)
+		}
 		if dv, ok := m["default"]; ok {
 			p.HasDefault = true
 			nv, err := p.Check(dv)
@@ -439,7 +466,30 @@ func decodeParameters(d *safeyaml.Decoder, v any, path string) (map[string]*Para
 			}
 		}
 	}
+	envNames := map[string]string{}
+	for _, name := range order {
+		en := ParamEnvName(name)
+		if other, dup := envNames[en]; dup {
+			d.Errf(errs.Manifest, safeyaml.Join(path, name), "parameters %q and %q both map to the environment variable OPENFLANGE_PARAM_%s", other, name, en)
+		}
+		envNames[en] = name
+	}
 	return out, order
+}
+
+// ParamEnvName converts a parameter name to the suffix of its
+// OPENFLANGE_PARAM_ environment variable: preserveFirst → PRESERVE_FIRST.
+func ParamEnvName(param string) string {
+	var b strings.Builder
+	rs := []rune(param)
+	for i, r := range rs {
+		if unicode.IsUpper(r) && i > 0 && rs[i-1] != '_' && (unicode.IsLower(rs[i-1]) || unicode.IsDigit(rs[i-1]) ||
+			(i+1 < len(rs) && unicode.IsLower(rs[i+1]))) {
+			b.WriteByte('_')
+		}
+		b.WriteRune(unicode.ToUpper(r))
+	}
+	return b.String()
 }
 
 func toFloat(v any) (float64, bool) {
@@ -506,6 +556,18 @@ func (p *Parameter) Check(v any) (any, *errs.Error) {
 		}
 		if p.Maximum != nil && f > *p.Maximum {
 			return nil, errs.New(errs.Param, "%v is above the maximum %v", v, *p.Maximum)
+		}
+	}
+	if str, ok := v.(string); ok && p.Type == "string" {
+		n := utf8.RuneCountInString(str)
+		if p.MinLength != nil && n < *p.MinLength {
+			return nil, errs.New(errs.Param, "%q has %d characters; the minimum length is %d", str, n, *p.MinLength)
+		}
+		if p.MaxLength != nil && n > *p.MaxLength {
+			return nil, errs.New(errs.Param, "%q has %d characters; the maximum length is %d", str, n, *p.MaxLength)
+		}
+		if p.pattern != nil && !p.pattern.MatchString(str) {
+			return nil, errs.New(errs.Param, "%q does not match the pattern %s", str, p.Pattern)
 		}
 	}
 	if len(p.Enum) > 0 {
@@ -708,6 +770,16 @@ func Load(path string, o LoadOptions) (*Manifest, error) {
 				def = normalizeJSON(def)
 			}
 			s.Definition = def
+		}
+	}
+	for kind, paths := range map[string][]string{"read": m.Permissions.Filesystem.Read, "write": m.Permissions.Filesystem.Write} {
+		for i, rel := range paths {
+			if rel == Wildcard {
+				continue
+			}
+			if _, err := SafeJoin(m.Root, m.Dir, rel); err != nil {
+				list = append(list, at(errs.As(err, errs.Path), fmt.Sprintf("permissions.filesystem.%s[%d]", kind, i)))
+			}
 		}
 	}
 	im := &m.Implementation

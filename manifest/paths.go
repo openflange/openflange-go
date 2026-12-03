@@ -50,6 +50,12 @@ func SafeJoin(root, dir, rel string) (string, error) {
 	if strings.ContainsRune(rel, 0) {
 		return "", errs.New(errs.Path, "path contains a NUL byte")
 	}
+	if strings.ContainsRune(rel, '\\') {
+		return "", errs.New(errs.Path, "path %q contains a backslash; use forward slashes", rel)
+	}
+	if strings.Contains(rel, "://") {
+		return "", errs.New(errs.Path, "path %q has a scheme prefix; paths are relative to the manifest", rel)
+	}
 	if filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) || (len(rel) > 1 && rel[1] == ':') {
 		return "", errs.New(errs.Path, "absolute path %q is not allowed; paths are relative to the manifest", rel)
 	}

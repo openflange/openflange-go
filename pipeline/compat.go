@@ -29,6 +29,7 @@ var kindHints = map[[2]stream.Kind]string{
 	{stream.Records, stream.Batches}: "insert `std:ndjson-to-arrow` (explicit conversion; refuses lossy types)",
 	{stream.Records, stream.Windows}: "insert `std:window` to group records into windows",
 	{stream.Values, stream.Windows}:  "insert `std:window` to group items into windows",
+	{stream.Windows, stream.Records}: "a `windows` stream needs a window-scope consumer (an input of kind `windows`)",
 }
 
 // CheckEdge decides whether an output port may feed an input port: kinds
@@ -39,8 +40,7 @@ func CheckEdge(producer, consumer *manifest.Port) EdgeCheck {
 	var r EdgeCheck
 	pk, ck := producer.Kind, consumer.Kind
 	kindOK := pk == ck ||
-		((pk == stream.Records || pk == stream.Values) && (ck == stream.Records || ck == stream.Values)) ||
-		(pk == stream.Windows && ck == stream.Records)
+		((pk == stream.Records || pk == stream.Values) && (ck == stream.Records || ck == stream.Values))
 	if !kindOK {
 		r.Err = errs.New(errs.Schema, "incompatible port kinds: the producer emits `%s` but the consumer expects `%s`", pk, ck)
 		if h, ok := kindHints[[2]stream.Kind{pk, ck}]; ok {
@@ -56,9 +56,6 @@ func CheckEdge(producer, consumer *manifest.Port) EdgeCheck {
 		return r
 	}
 	r.MediaType, r.Conversion = mt, conv
-	if conv == stream.ConvWindowsAsRecords {
-		return r // frames are opaque records for the consumer; its schema applies to frames
-	}
 	bad, unsure := SchemaCompat(producer.Schema, consumer.Schema)
 	switch {
 	case bad != "":
@@ -75,11 +72,8 @@ func CheckEdge(producer, consumer *manifest.Port) EdgeCheck {
 // cannot be established statically, and two empty strings when it is certain
 // (identical schemas or an untyped consumer).
 func SchemaCompat(producer, consumer *manifest.Schema) (incompatible, uncertain string) {
-	if consumer == nil || consumer.Definition == nil {
-		return "", ""
-	}
-	if producer == nil || producer.Definition == nil {
-		return "", "the producer is untyped but the consumer declares a schema"
+	if consumer == nil || consumer.Definition == nil || producer == nil || producer.Definition == nil {
+		return "", "" // an untyped side makes the edge compatible
 	}
 	if producer.Format != consumer.Format {
 		return "", fmt.Sprintf("the producer schema format is %s, the consumer's is %s", producer.Format, consumer.Format)
@@ -104,17 +98,11 @@ func SchemaCompat(producer, consumer *manifest.Schema) (incompatible, uncertain 
 			have[f.Name] = f
 		}
 		for _, f := range cf {
-			p, ok := have[f.Name]
-			switch {
-			case !ok:
-				return fmt.Sprintf("the consumer needs field %q, which the producer does not emit", f.Name), ""
-			case normArrow(p.Type) != normArrow(f.Type):
+			if p, ok := have[f.Name]; ok && normArrow(p.Type) != normArrow(f.Type) {
 				return fmt.Sprintf("field %q is %s on the producer but %s on the consumer", f.Name, p.Type, f.Type), ""
-			case p.Nullable && !f.Nullable:
-				return fmt.Sprintf("field %q is nullable on the producer but not on the consumer", f.Name), ""
 			}
 		}
-		return "", ""
+		return "", "the arrow field lists differ"
 	}
 	return "", "schemas in format " + producer.Format + " are not compared"
 }

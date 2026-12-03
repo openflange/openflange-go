@@ -213,10 +213,13 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 				hint := errs.DidYouMean(port, p.outs)
 				return nil, errs.New(errs.Runtime, "emit: %q is not a declared output of %s %s", port, m.ID, hint)
 			}
-			if pb := bufs[port]; pb != nil {
-				if err := pb.add(v); err != nil {
-					return nil, err
-				}
+			pb := bufs[port]
+			if pb == nil {
+				return nil, errs.New(errs.Runtime, "emit: output %q of %s is not enabled (nothing consumes it); data is never dropped silently", port, m.ID).
+					WithHint("connect the output, set `outputs: {%s: {discard: true}}` on the node, or guard the call with `if enabled(%q):`", port, port).WithPort(port)
+			}
+			if err := pb.add(v); err != nil {
+				return nil, err
 			}
 			return sl.None, nil
 		}),

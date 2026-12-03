@@ -145,18 +145,14 @@ func (p Permissions) Rebase(dir string) Permissions {
 	return c
 }
 
-// HostAllowed reports whether a host[:port] destination is covered by a
-// network-style grant list. A grant without a port covers every port of the
-// host; `*` covers everything.
-func HostAllowed(grants []string, hostport string) bool {
-	hostport = strings.ToLower(hostport)
-	host := hostport
-	if i := strings.LastIndex(hostport, ":"); i >= 0 && !strings.HasSuffix(hostport, "]") {
-		host = hostport[:i]
-	}
+// HostAllowed reports whether a destination (`host:port` for network,
+// `host` for remoteData) is covered by a grant list. v0.1 has no wildcards:
+// the exact entry must be granted (case-insensitively); the internal `*` of
+// trusted mode covers everything.
+func HostAllowed(grants []string, dest string) bool {
+	dest = strings.ToLower(dest)
 	for _, g := range grants {
-		g = strings.ToLower(g)
-		if g == Wildcard || g == hostport || g == host {
+		if g == Wildcard || strings.ToLower(g) == dest {
 			return true
 		}
 	}

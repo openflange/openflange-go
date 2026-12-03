@@ -60,6 +60,10 @@ type Node struct {
 	// Inputs and Outputs describe every declared port; check Enabled.
 	Inputs  map[string]PortInfo
 	Outputs map[string]PortInfo
+	// BaseDir is the directory of the pipeline file that contains the node
+	// (the working directory for a pipe run directly). Relative paths given
+	// as parameters (e.g. std:file-source `path`) resolve against it.
+	BaseDir string
 	// Sub is the compiled nested plan of a composite node (opaque here).
 	Sub any
 	// Prepared is adapter-private state produced by Adapter.Check, e.g. a
@@ -94,6 +98,12 @@ type Adapter interface {
 	// promptly when ctx is done. Returning stream.ErrClosed means "every
 	// consumer went away" and is treated as normal completion.
 	Run(ctx context.Context, n *Node, io *IO) error
+}
+
+// PermissionDeriver is an optional interface of adapters whose nodes need
+// permissions that depend on parameters.
+type PermissionDeriver interface {
+	DerivedPermissions(m *manifest.Manifest, params Params, baseDir string) manifest.Permissions
 }
 
 // Host is implemented by the runner and lets adapters call back into it.
@@ -275,6 +285,11 @@ type Builtin struct {
 	Check func(ctx context.Context, n *Node) error
 	// Run executes the node (same contract as Adapter.Run).
 	Run func(ctx context.Context, n *Node, io *IO) error
+	// Permissions optionally derives required permissions from the resolved
+	// parameters (e.g. std:file-source needs filesystem.read covering `path`).
+	// baseDir is the directory relative parameter paths resolve against. The
+	// planner enforces the result exactly like declared permissions.
+	Permissions func(params Params, baseDir string) manifest.Permissions
 	// Unavailable, when non-empty, explains why this builtin cannot run in
 	// this build; planning a node that uses it fails with E_UNSUPPORTED.
 	Unavailable string
@@ -449,6 +464,13 @@ func (b *builtinAdapter) Location(*manifest.Implementation) Location { return Lo
 func (b *builtinAdapter) Capabilities() []Capability {
 	return []Capability{{Adapter: "builtin", Type: manifest.ImplBuiltin, Location: LocalGo, Available: true}}
 }
+func (b *builtinAdapter) DerivedPermissions(m *manifest.Manifest, params Params, baseDir string) manifest.Permissions {
+	if bi, ok := b.r.Builtin(m.Implementation.Name); ok && bi.Permissions != nil {
+		return bi.Permissions(params, baseDir)
+	}
+	return manifest.Permissions{}
+}
+
 func (b *builtinAdapter) get(n *Node) (*Builtin, error) {
 	bi, ok := b.r.Builtin(n.Manifest.Implementation.Name)
 	if !ok {

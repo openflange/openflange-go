@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	openflange "github.com/openflange/openflange-go"
+	"github.com/openflange/openflange-go/pipetest"
 	"github.com/openflange/openflange-go/runner"
 	"github.com/openflange/openflange-go/stream"
 )
@@ -60,10 +61,30 @@ func TestBranchingBroadcast(t *testing.T) {
 	if g := norm.Strings(); len(g) != 2 || g[0] != `"alice@example.com"` {
 		t.Errorf("normalized: %v", g)
 	}
-	if g := rej.Strings(); len(g) != 1 || g[0] != `{"value":"nope","reason":"missing @"}` {
+	if g := rej.Strings(); len(g) != 1 || g[0] != `{"value":"nope","reason":"expected exactly one @"}` {
 		t.Errorf("rejected: %v", g)
 	}
 	if n := rep.Nodes["lowercase"].Ports.Outputs["text"].Records; n != 2 {
 		t.Errorf("lowercase ran more than once? records=%d", n)
 	}
+}
+
+// TestExamples runs the portable tests shipped with the examples.
+func TestExamples(t *testing.T) {
+	eng := openflange.New()
+	sum, err := pipetest.Run(context.Background(), "examples", pipetest.Options{Registry: eng.Registry, Resolver: eng.Resolver, EvalExpr: openflange.EvalExpr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Results) == 0 {
+		t.Fatal("no example tests found")
+	}
+	for _, r := range sum.Results {
+		if !r.Passed {
+			for _, f := range r.Failures {
+				t.Errorf("%s › %s: [%s] %s\n%s", r.File, r.Name, f.Port, f.Message, f.Diff)
+			}
+		}
+	}
+	t.Logf("%d example tests, %d passed", len(sum.Results), sum.Passed)
 }

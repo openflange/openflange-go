@@ -108,8 +108,7 @@ func CanonicalMediaType(s string) string {
 
 // Conversion names used in execution plans.
 const (
-	ConvJSONLAlias       = "jsonl-alias"        // application/jsonl ↔ application/x-ndjson (identity)
-	ConvWindowsAsRecords = "windows-as-records" // window frames consumed as plain NDJSON records (identity)
+	ConvJSONLAlias = "jsonl-alias" // application/jsonl ↔ application/x-ndjson (identity)
 )
 
 // Negotiate picks the media type for an edge. It returns the consumer's most
@@ -138,9 +137,6 @@ func Negotiate(producer, consumer []string) (mediaType, conversion string, ok bo
 			pc := CanonicalMediaType(p)
 			if pc == cc {
 				return cc, ConvJSONLAlias, true
-			}
-			if pc == MediaWindows && cc == MediaNDJSON {
-				return MediaNDJSON, ConvWindowsAsRecords, true
 			}
 		}
 	}
