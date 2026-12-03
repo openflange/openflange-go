@@ -104,9 +104,9 @@ func sameSet(a, b []string) bool {
 }
 
 type tally struct {
-	name                   string
+	name                    string
 	pass, fail, skip, total int
-	failures               []string
+	failures                []string
 }
 
 var tallies []*tally

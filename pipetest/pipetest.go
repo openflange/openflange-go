@@ -104,7 +104,7 @@ func Load(path string) (*File, error) {
 	d.Known(root, "", true, "spec", "pipe", "tests")
 	f := &File{Path: path}
 	if spec := d.ReqStr(root, "", "spec"); spec != "" && spec != Spec {
-		d.Errf(errs.Unsupported, "spec", "unsupported spec %q; expected %q", spec, Spec)
+		d.Errf(errs.Manifest, "spec", "unsupported spec %q; expected %q", spec, Spec)
 	}
 	f.Pipe = d.Str(root, "", "pipe")
 	if f.Pipe == "" {
@@ -116,6 +116,8 @@ func Load(path string) (*File, error) {
 	tests, ok := root["tests"].([]any)
 	if !ok {
 		d.Errf(errs.Manifest, "tests", "`tests` must be a list")
+	} else if len(tests) == 0 {
+		d.Errf(errs.Manifest, "tests", "`tests` must list at least one test")
 	}
 	names := map[string]bool{}
 	for i, tv := range tests {
@@ -230,6 +232,12 @@ func Load(path string) (*File, error) {
 					ni := int(n)
 					o.Count = &ni
 				}
+			}
+			if o.HasValues && o.File != "" {
+				d.Errf(errs.Manifest, pp, "`values` and `file` are mutually exclusive")
+			}
+			if o.Disabled && (o.HasValues || o.File != "" || o.Text != nil || o.Count != nil || o.Schema != nil) {
+				d.Errf(errs.Manifest, pp, "`disabled: true` cannot be combined with other assertions: a disconnected output produces nothing to compare")
 			}
 			c.Expect.Outputs[name] = o
 		}
@@ -438,6 +446,30 @@ func runCase(ctx context.Context, f *File, c *Case, o Options) Result {
 	collectors := map[string]*stream.Collector{}
 	var plan *pipeline.Plan
 	plan, runErr = pipeline.Compile(tctx, target(f), copts)
+	if runErr == nil {
+		// test/v0.1 section 4: a required input must be supplied; an optional
+		// input that is not listed is disconnected (not connected-and-empty)
+		var unlisted []string
+		for _, p := range plan.Inputs {
+			if _, listed := c.Inputs[p.Name]; listed {
+				continue
+			}
+			if p.Required {
+				fail(p.Name, "", "the test supplies no input for the required port %q; add `inputs: {%s: {values: [...]}}`", p.Name, p.Name)
+			} else if p.Enabled {
+				unlisted = append(unlisted, p.Name)
+			}
+		}
+		if len(res.Failures) > 0 {
+			res.Status = "not run"
+			return finish()
+		}
+		if len(unlisted) > 0 {
+			copts.DisconnectedInputs = append(copts.DisconnectedInputs, unlisted...)
+			sort.Strings(copts.DisconnectedInputs)
+			plan, runErr = pipeline.Compile(tctx, target(f), copts)
+		}
+	}
 	if runErr != nil {
 		status = "failed"
 	} else {

@@ -184,6 +184,24 @@ func newCompiler(ctx context.Context, o *Options) (*compiler, error) {
 }
 
 func (c *compiler) finish(plan *Plan) (*Plan, error) {
+	if plan != nil {
+		// std 5.7: at most one std:stdin and one std:stdout node per run
+		seen := map[string]string{}
+		plan.Walk(func(path string, n *Node) {
+			if n.Manifest == nil || n.Manifest.Implementation.Type != manifest.ImplBuiltin {
+				return
+			}
+			name := n.Manifest.Implementation.Name
+			if name != "std:stdin" && name != "std:stdout" {
+				return
+			}
+			if first, dup := seen[name]; dup {
+				c.add(errs.New(errs.Duplicate, "nodes %q and %q both use %s; a pipeline may contain it only once", first, path, name).WithNode(path).
+					WithHint("read or write the standard stream in one node and broadcast or merge explicitly"))
+			}
+			seen[name] = path
+		})
+	}
 	if len(c.errs) > 0 {
 		return nil, dedupe(c.errs)
 	}

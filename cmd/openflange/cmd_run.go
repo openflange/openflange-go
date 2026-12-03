@@ -40,7 +40,8 @@ var cmdRun = &command{
 or a reference such as std:filter.
 
 A target with exactly one input reads it from stdin unless --input binds it;
-a target with exactly one output writes it to stdout unless --output binds it.
+a target with exactly one output writes it to stdout unless --output binds it
+(the same holds for the only required port when no --input/--output is given).
 "-" names the standard stream explicitly. Required ports must be bound;
 unbound optional ports are disconnected. Streams are NDJSON unless the port
 declares another media type.
@@ -198,15 +199,15 @@ func runRun(a *app, p *parsed) int {
 		}
 		outBind[b[0]] = b[1]
 	}
-	if len(plan.Inputs) == 1 {
-		if _, ok := inBind[plan.Inputs[0].Name]; !ok {
-			inBind[plan.Inputs[0].Name] = "-"
-		}
+	// Default bindings: a sole input reads stdin and a sole output writes
+	// stdout. As a convenience beyond the CLI specification, "sole" also
+	// covers the only *required* port when no port of that direction was
+	// bound explicitly (its optional siblings stay disconnected).
+	if name := soleUnbound(plan.Inputs, inBind); name != "" {
+		inBind[name] = "-"
 	}
-	if len(plan.Outputs) == 1 {
-		if _, ok := outBind[plan.Outputs[0].Name]; !ok {
-			outBind[plan.Outputs[0].Name] = "-"
-		}
+	if name := soleUnbound(plan.Outputs, outBind); name != "" {
+		outBind[name] = "-"
 	}
 	var missing []string
 	stdinUsers, stdoutUsers := 0, 0
@@ -295,6 +296,22 @@ func runRun(a *app, p *parsed) int {
 		}
 		outFiles = append(outFiles, f)
 		ropts.Outputs[name] = stream.NewEncoder(port.MediaType, f)
+	}
+
+	// std:stdin / std:stdout nodes cannot share the standard streams with
+	// port bindings (std 5.7)
+	conflict := ""
+	plan.Walk(func(path string, n *pipeline.Node) {
+		if n.Manifest == nil {
+			return
+		}
+		switch name := n.Manifest.Implementation.Name; {
+		case name == "std:stdin" && stdinUsers > 0, name == "std:stdout" && stdoutBound:
+			conflict = fmt.Sprintf("node %q uses %s, but the same standard stream is bound to a port of the target", path, name)
+		}
+	})
+	if conflict != "" {
+		return a.fail("run", errs.New(errs.Unsupported, "%s", conflict).WithHint("bind the port to a file with --input/--output name=path"))
 	}
 
 	// diagnostics and live status
@@ -430,6 +447,29 @@ func runRun(a *app, p *parsed) int {
 		return 0
 	}
 	return 1
+}
+
+// soleUnbound returns the port that gets the standard stream by default.
+func soleUnbound(ports []*pipeline.ExternalPort, bound map[string]string) string {
+	if len(ports) == 1 {
+		if _, ok := bound[ports[0].Name]; !ok {
+			return ports[0].Name
+		}
+		return ""
+	}
+	if len(bound) > 0 {
+		return ""
+	}
+	name := ""
+	for _, p := range ports {
+		if p.Required {
+			if name != "" {
+				return ""
+			}
+			name = p.Name
+		}
+	}
+	return name
 }
 
 func runSummary(u *ui, plan *pipeline.Plan, rep *runner.Report) string {

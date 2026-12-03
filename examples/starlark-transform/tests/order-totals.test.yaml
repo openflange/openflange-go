@@ -1,0 +1,79 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: sums quantities and cents exactly
+    inputs:
+      orders:
+        values:
+          - {id: 1, lines: [{sku: a, qty: 2, cents: 1250}, {sku: b, qty: 1, cents: 99}]}
+          - {id: "o-2", lines: [{sku: c, qty: 3, cents: 1}]}
+    expect:
+      outputs:
+        totals:
+          values:
+            - {id: 1, items: 3, totalCents: 2599, currency: EUR}
+            - {id: "o-2", items: 3, totalCents: 3, currency: EUR}
+        rejected: {count: 0}
+
+  - name: large totals are flagged and the currency parameter is copied
+    parameters: {currency: USD, largeAbove: 1000}
+    inputs:
+      orders:
+        values:
+          - {id: 7, lines: [{sku: x, qty: 10, cents: 500}]}
+    expect:
+      outputs:
+        totals:
+          values:
+            - {id: 7, items: 10, totalCents: 5000, currency: USD, large: true}
+
+  - name: integer arithmetic does not lose precision
+    inputs:
+      orders:
+        file: big.ndjson
+    expect:
+      outputs:
+        totals:
+          file: big.expected.ndjson
+
+  - name: malformed orders are routed to rejected and valid ones still flow
+    inputs:
+      orders:
+        values:
+          - {id: 1, lines: []}
+          - "not an order"
+          - {id: 2, lines: [{sku: a, qty: 1.5, cents: 100}]}
+          - {id: 3, lines: [{sku: a, qty: 1, cents: 100}]}
+    expect:
+      outputs:
+        totals:
+          values: [{id: 3, items: 1, totalCents: 100, currency: EUR}]
+        rejected:
+          count: 3
+          schema:
+            type: object
+            required: [order, reason]
+            properties: {reason: {type: string}}
+
+  - name: without rejected a malformed order fails the run
+    inputs:
+      orders: {values: [{id: 1}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}
+
+  - name: a currency that is not three capitals is refused before the run
+    parameters: {currency: euro}
+    inputs:
+      orders: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
+
+  - name: empty input
+    inputs:
+      orders: {values: []}
+    expect:
+      outputs:
+        totals: {count: 0}

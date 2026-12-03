@@ -285,22 +285,38 @@ func runLine(m *manifest.Manifest, target string) string {
 			b.WriteString(" --trusted")
 		}
 	}
-	if len(m.InputOrder) > 1 {
+	if requiredCount(m.Inputs) > 1 {
 		for _, n := range m.InputOrder {
 			if m.Inputs[n].Required {
 				b.WriteString(fmt.Sprintf(" --input %s=%s%s", n, n, extFor(m.Inputs[n])))
 			}
 		}
 	}
-	if len(m.OutputOrder) > 1 {
+	reqIn, reqOut := 0, 0
+	for _, n := range m.InputOrder {
+		if m.Inputs[n].Required {
+			reqIn++
+		}
+	}
+	for _, n := range m.OutputOrder {
+		if m.Outputs[n].Required {
+			reqOut++
+		}
+	}
+	if reqOut > 1 {
 		for _, n := range m.OutputOrder {
 			if m.Outputs[n].Required {
 				b.WriteString(fmt.Sprintf(" --output %s=%s%s", n, n, extFor(m.Outputs[n])))
 			}
 		}
 	}
-	if len(m.InputOrder) == 1 {
-		b.WriteString(" < input" + extFor(m.Inputs[m.InputOrder[0]]))
+	if len(m.InputOrder) == 1 || reqIn == 1 {
+		for _, n := range m.InputOrder {
+			if m.Inputs[n].Required || len(m.InputOrder) == 1 {
+				b.WriteString(" < input" + extFor(m.Inputs[n]))
+				break
+			}
+		}
 	}
 	return b.String()
 }
@@ -355,4 +371,14 @@ func compactJSON(v any) string {
 		return fmt.Sprint(v)
 	}
 	return string(b)
+}
+
+func requiredCount(ports map[string]*manifest.Port) int {
+	n := 0
+	for _, p := range ports {
+		if p.Required {
+			n++
+		}
+	}
+	return n
 }

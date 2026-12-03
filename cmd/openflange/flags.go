@@ -53,7 +53,9 @@ var globalFlags = []flagDef{
 	{name: "help", short: "h", help: "show help for the command"},
 }
 
-func (c *command) allFlags() []flagDef { return append(append([]flagDef{}, c.flags...), globalFlags...) }
+func (c *command) allFlags() []flagDef {
+	return append(append([]flagDef{}, c.flags...), globalFlags...)
+}
 
 type usageErr struct{ msg string }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -96,6 +97,39 @@ func FromDefinition(def map[string]any, file string) (*Manifest, error) {
 // normalizeJSON converts encoding/json values into the safeyaml value model.
 func normalizeJSON(v any) any {
 	switch t := v.(type) {
+	// plain Go values supplied by API callers
+	case int:
+		return int64(t)
+	case int8:
+		return int64(t)
+	case int16:
+		return int64(t)
+	case int32:
+		return int64(t)
+	case uint8:
+		return int64(t)
+	case uint16:
+		return int64(t)
+	case uint32:
+		return int64(t)
+	case uint:
+		if uint64(t) <= math.MaxInt64 {
+			return int64(t)
+		}
+		return json.Number(strconv.FormatUint(uint64(t), 10))
+	case uint64:
+		if t <= math.MaxInt64 {
+			return int64(t)
+		}
+		return json.Number(strconv.FormatUint(t, 10))
+	case float32:
+		return normalizeJSON(float64(t))
+	case []string:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = e
+		}
+		return out
 	case float64:
 		if t == math.Trunc(t) && math.Abs(t) < 1<<53 {
 			return int64(t)
