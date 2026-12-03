@@ -1,0 +1,15 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: one record per window frame
+    grants: {subprocess: true}
+    inputs:
+      windows:
+        values:
+          - {window: {index: 0, partition: null, start: 0, end: 2, final: false, partial: false}, items: [{value: 10}, {value: 20}, {value: 30}]}
+          - {window: {index: 1, partition: null, start: 1, end: 3, final: true, partial: false}, items: [{value: 20}, {value: 30}, {value: 43}]}
+    expect:
+      outputs:
+        means:
+          values:
+            - {index: 0, start: 0, end: 2, count: 3, mean: 20}
+            - {index: 1, start: 1, end: 3, count: 3, mean: 31}

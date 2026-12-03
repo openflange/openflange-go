@@ -1,0 +1,19 @@
+# records ─▶ std:window (sliding) ─▶ window-mean (R, one frame at a time) ─▶ means
+spec: openflange.org/pipeline/v0.1
+nodes:
+  window:
+    pipe: std:window
+    inputs:
+      in: {from: inputs.records}
+    parameters:
+      size: {$param: size}
+      step: {$param: step}
+      emitPartial: false        # only full windows: a true moving average
+  mean:
+    pipe: ./window-mean
+    inputs:
+      windows: {from: window.outputs.out}
+    grants:
+      subprocess: true
+outputs:
+  means: {from: mean.outputs.means}

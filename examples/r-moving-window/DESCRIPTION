@@ -1,0 +1,12 @@
+Package: openflange.example.r.moving.window
+Title: OpenFlange example: R moving-window mean
+Version: 0.1.0
+Description: Pins the R dependencies of window-mean/window-mean.R. This
+    directory is not an installable R package; the file records the exact
+    versions the example was verified with.
+License: Apache-2.0
+Depends:
+    R (>= 4.5.0)
+Imports:
+    jsonlite (== 2.0.0)
+Config/openflange/verified-with: R 4.5.3 (2026-03-11), jsonlite 2.0.0, linux/amd64, 2026-12-03
