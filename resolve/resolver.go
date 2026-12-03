@@ -323,6 +323,11 @@ func (r *Resolver) resolve(ctx context.Context, ref, fromDir string, md mode) (*
 		where := m.Path
 		if where == "" {
 			where = o.dep.Resolved
+		} else if r.Root != "" && filepath.IsAbs(where) {
+			// name the file as the lockfile does: relative to the project root
+			if rel, rerr := filepath.Rel(r.Root, where); rerr == nil && !strings.HasPrefix(rel, "..") {
+				where = "./" + filepath.ToSlash(rel)
+			}
 		}
 		return nil, errs.New(errs.Lock, "reference %q does not match %s: %s now hashes to %s…, the lockfile has %s…",
 			key, LockFileName, where, clip(o.dep.Integrity, 19), clip(pin.Integrity, 19)).
