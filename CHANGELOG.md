@@ -15,6 +15,17 @@ release may break the library API, the command line and the file formats.
   `openflange run` now warns and names the port. Before, a script that read
   only standard input lost its other inputs without a word.
 
+### Fixed
+
+- `openflange run std:partition --param partitions=N` with `--output p0=…`
+  … `--output p{N-1}=…` failed with `E_PARAM` ("output p{N} … is
+  connected, but partitions=N never routes items to it"). The first compile,
+  which only learns the target's ports, enabled every output and ran the
+  pipe's checks. It now skips checks that depend on connections, and
+  unbound optional outputs are disconnected before the real compile.
+- A flaky test: with `maxWaitMs: 0` the last batch counts as a wait flush or
+  an end-of-input flush depending on timing; `TestBatchFlag` accepts both.
+
 ## [0.0.1] - 2026-12-03
 
 The first tagged release. **Experimental**: it implements draft v0.1

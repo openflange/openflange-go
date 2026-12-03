@@ -122,6 +122,9 @@ type CompileOptions struct {
 	DisconnectedInputs []string
 	// ValidateOnly tolerates unavailable secrets.
 	ValidateOnly bool
+	// PortsOnly compiles only to learn the external ports (see
+	// pipeline.Options.PortsOnly); the plan must not be run.
+	PortsOnly bool
 	// CoerceParams parses string parameter values as the CLI does.
 	CoerceParams bool
 	// BaseDir resolves relative path parameters of a directly-run pipe.
@@ -143,7 +146,7 @@ type CompileOptions struct {
 
 func (e *Engine) options(o CompileOptions) pipeline.Options {
 	return pipeline.Options{Registry: e.Registry, Resolver: e.Resolver, Params: o.Params, Grants: o.Grants, Trusted: o.Trusted,
-		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly, AssumeTargetGrants: o.AssumeTargetGrants, CoerceParams: o.CoerceParams, BaseDir: o.BaseDir,
+		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly, PortsOnly: o.PortsOnly, AssumeTargetGrants: o.AssumeTargetGrants, CoerceParams: o.CoerceParams, BaseDir: o.BaseDir,
 		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr, Batch: o.Batch, NodeBatch: o.NodeBatch}
 }
 

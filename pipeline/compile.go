@@ -64,6 +64,12 @@ type Options struct {
 	// ValidateOnly tolerates unavailable secret values (plans are for
 	// inspection, not execution).
 	ValidateOnly bool
+	// PortsOnly compiles to learn the target's external ports, for a caller
+	// that decides from them which optional ports to disable before the
+	// real compile: adapter checks, which may depend on what is connected
+	// (std:partition refuses an output it never routes to), are skipped.
+	// A PortsOnly plan MUST NOT be run.
+	PortsOnly bool
 	// CoerceParams converts string values in Params to the declared type
 	// (verbatim for string parameters, parsed as JSON otherwise): the rule
 	// for `--param k=v` on the command line.
@@ -1138,7 +1144,7 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 				spec.Sub = n.Sub
 			}
 		}
-		if len(c.errs) == before {
+		if len(c.errs) == before && !c.o.PortsOnly {
 			if err := st.ad.Check(c.ctx, spec); err != nil {
 				for _, e := range errs.Flatten(err, errs.Runtime) {
 					if e.File == "" {

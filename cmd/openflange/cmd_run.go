@@ -228,7 +228,13 @@ func runRun(a *app, p *parsed) int {
 	}
 	eng := a.engine()
 	copts := openflange.CompileOptions{Params: params, CoerceParams: true, Grants: grants, Trusted: trusted, Batch: batchSelf, NodeBatch: batchNodes}
-	plan, err := eng.Compile(ctx, target, copts)
+	// The first compile only learns the target's ports: which optional ones
+	// stay disconnected follows from the bindings, and checks that depend on
+	// connections (std:partition and p3 with partitions=3) run in the
+	// second, real compile.
+	discover := copts
+	discover.PortsOnly = true
+	plan, err := eng.Compile(ctx, target, discover)
 	if err != nil {
 		return a.fail("run", err)
 	}
@@ -292,10 +298,8 @@ func runRun(a *app, p *parsed) int {
 	if stdoutUsers > 1 {
 		return u.usageError("run", "only one output can write to stdout (-)")
 	}
-	if len(copts.DisabledOutputs)+len(copts.DisconnectedInputs) > 0 {
-		if plan, err = eng.Compile(ctx, target, copts); err != nil {
-			return a.fail("run", err)
-		}
+	if plan, err = eng.Compile(ctx, target, copts); err != nil {
+		return a.fail("run", err)
 	}
 	for _, w := range plan.Warnings {
 		if !u.quiet {

@@ -705,17 +705,22 @@ func TestBatchFlag(t *testing.T) {
 	if r.code != 0 || strings.Count(r.stdout, "\n") != 10 {
 		t.Fatalf("code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
 	}
-	mustContain(t, "verbose summary", r.stderr, "batch: 4 batches, avg 2.5 items (max 3); 3 full, 0 wait, 1 eof")
+	// with maxWaitMs 0 the last item goes as soon as it is there: counted as
+	// an eof flush if end of input was already seen, else as a wait flush
+	if !strings.Contains(r.stderr, "batch: 4 batches, avg 2.5 items (max 3); 3 full, 0 wait, 1 eof") &&
+		!strings.Contains(r.stderr, "batch: 4 batches, avg 2.5 items (max 3); 3 full, 1 wait, 0 eof") {
+		t.Errorf("verbose summary: %s", r.stderr)
+	}
 	var report struct {
 		Nodes map[string]struct {
-			Batch struct{ Batches, MaxBatchItems, MaxFlushes, EOFFlushes int }
+			Batch struct{ Batches, MaxBatchItems, MaxFlushes, EOFFlushes, WaitFlushes int }
 		}
 	}
 	data, _ := os.ReadFile(rep)
 	if err := json.Unmarshal(data, &report); err != nil {
 		t.Fatal(err)
 	}
-	if b := report.Nodes["mask-email-batch"].Batch; b.Batches != 4 || b.MaxBatchItems != 3 || b.MaxFlushes != 3 || b.EOFFlushes != 1 {
+	if b := report.Nodes["mask-email-batch"].Batch; b.Batches != 4 || b.MaxBatchItems != 3 || b.MaxFlushes != 3 || b.EOFFlushes+b.WaitFlushes != 1 {
 		t.Errorf("report: %s", data)
 	}
 	// the plan shows the effective settings
@@ -831,5 +836,46 @@ func TestOutputCreatesParentDirectories(t *testing.T) {
 	}
 	if _, err := os.Stat(rep); err != nil {
 		t.Error(err)
+	}
+}
+
+// std:partition run on its own: with partitions=N every output p0…p{N-1}
+// is bound with --output and receives exactly the items whose integer key
+// is i mod N; p{N}… stay disconnected. The first compile used to enable
+// every output and refused p{N} with E_PARAM.
+func TestPartitionStandaloneEveryPort(t *testing.T) {
+	dir := t.TempDir()
+	var in strings.Builder
+	for i := 0; i < 24; i++ {
+		fmt.Fprintf(&in, "{\"id\":%d}\n", i)
+	}
+	for n := 1; n <= 8; n++ {
+		args := []string{"run", "std:partition", "--param", `key=item["id"]`, "--param", fmt.Sprintf("partitions=%d", n), "--quiet"}
+		for i := 0; i < n; i++ {
+			args = append(args, "--output", fmt.Sprintf("p%d=%s", i, filepath.Join(dir, fmt.Sprintf("n%d-p%d.ndjson", n, i))))
+		}
+		r := cli(t, in.String(), args...)
+		if r.code != 0 {
+			t.Fatalf("partitions=%d: code=%d stderr=%q", n, r.code, r.stderr)
+		}
+		for i := 0; i < n; i++ {
+			got, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("n%d-p%d.ndjson", n, i)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want strings.Builder
+			for id := i; id < 24; id += n {
+				fmt.Fprintf(&want, "{\"id\":%d}\n", id)
+			}
+			if string(got) != want.String() {
+				t.Errorf("partitions=%d p%d: got %q, want %q", n, i, got, want.String())
+			}
+		}
+	}
+	// an output that partitions=N never routes to is still refused when bound
+	r := cli(t, "{\"id\":1}\n", "run", "std:partition", "--param", `key=item["id"]`, "--param", "partitions=2",
+		"--output", "p0="+filepath.Join(dir, "a"), "--output", "p1="+filepath.Join(dir, "b"), "--output", "p2="+filepath.Join(dir, "c"))
+	if r.code != 2 || !strings.Contains(r.stderr, "E_PARAM") || !strings.Contains(r.stderr, `"p2"`) {
+		t.Errorf("p2 with partitions=2: code=%d stderr=%q", r.code, r.stderr)
 	}
 }
