@@ -1,0 +1,84 @@
+# requires: go, multi-port
+spec: openflange.org/test/v0.1
+tests:
+  - name: valid on stdout, rejected and stats on their endpoints
+    grants: {subprocess: true}
+    inputs:
+      records:
+        values:
+          - {id: 1, email: "alice@example.com"}
+          - {id: 2, email: "not-an-address"}
+          - {id: 3}
+          - {id: 4, email: "bob@example.org"}
+          - "just a string"
+    expect:
+      outputs:
+        valid:
+          values:
+            - {id: 1, email: "alice@example.com"}
+            - {id: 4, email: "bob@example.org"}
+        rejected:
+          values:
+            - {record: {id: 2, email: "not-an-address"}, reason: "expected exactly one @"}
+            - {record: {id: 3}, reason: "email is missing or not a string"}
+            - {record: "just a string", reason: "not an object"}
+        stats:
+          values: [{total: 5, valid: 2, rejected: 3}]
+
+  - name: every rejection reason
+    grants: {subprocess: true}
+    inputs:
+      records:
+        values:
+          - {email: "a@b@c"}
+          - {email: "@example.com"}
+          - {email: "alice@"}
+          - {email: "al ice@example.com"}
+          - {email: 42}
+    expect:
+      outputs:
+        valid: {count: 0}
+        rejected:
+          values:
+            - {record: {email: "a@b@c"}, reason: "expected exactly one @"}
+            - {record: {email: "@example.com"}, reason: "empty local part"}
+            - {record: {email: "alice@"}, reason: "empty domain"}
+            - {record: {email: "al ice@example.com"}, reason: "contains whitespace"}
+            - {record: {email: 42}, reason: "email is missing or not a string"}
+
+  - name: the optional stats output can be left disconnected
+    grants: {subprocess: true}
+    inputs:
+      records: {values: [{id: 1, email: "alice@example.com"}, {id: 2, email: "nope"}]}
+    expect:
+      outputs:
+        valid: {count: 1}
+        rejected: {count: 1}
+        stats: {disabled: true}
+
+  - name: numbers pass through with every digit
+    grants: {subprocess: true}
+    inputs:
+      records: {file: big.ndjson}
+    expect:
+      outputs:
+        valid: {file: big.ndjson}
+        rejected: {count: 0}
+
+  - name: empty input — every output is an empty, completed stream (stats still reports)
+    grants: {subprocess: true}
+    inputs:
+      records: {values: []}
+    expect:
+      outputs:
+        valid: {count: 0}
+        rejected: {count: 0}
+        stats:
+          values: [{total: 0, valid: 0, rejected: 0}]
+
+  - name: without the subprocess grant the pipe is refused
+    inputs:
+      records: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}
