@@ -49,6 +49,7 @@ type Program struct {
 	nargs  int
 	source string
 	extra  []string // names of host builtins the program may reference
+	keys   []string // members of the first argument an expression needs (nil = all)
 }
 
 // CompileExpr compiles a single Starlark expression into a function of the
@@ -57,7 +58,8 @@ func CompileExpr(expr string, args ...string) (*Program, error) {
 	if strings.TrimSpace(expr) == "" {
 		return nil, errs.New(errs.Param, "empty Starlark expression")
 	}
-	if _, err := fileOptions.ParseExpr("expr", expr, 0); err != nil {
+	parsed, err := fileOptions.ParseExpr("expr", expr, 0)
+	if err != nil {
 		return nil, errs.New(errs.Param, "invalid Starlark expression %q: %s", expr, syntaxMsg(err))
 	}
 	for _, a := range args {
@@ -66,9 +68,13 @@ func CompileExpr(expr string, args ...string) (*Program, error) {
 		}
 	}
 	src := "def __expr__(" + strings.Join(args, ", ") + "):\n    return (\n" + expr + "\n)\n"
-	return compile("expr", src, "__expr__", len(args), nil, func(msg string) string {
+	p, err := compile("expr", src, "__expr__", len(args), nil, func(msg string) string {
 		return fmt.Sprintf("invalid Starlark expression %q: %s", expr, msg)
 	})
+	if err == nil && len(args) > 0 {
+		p.keys, _ = projectedKeys(parsed, args[0])
+	}
+	return p, err
 }
 
 // CompileScript compiles a Starlark module that must define the function
@@ -112,6 +118,8 @@ type Runner struct {
 	fn       sl.Callable
 	maxSteps uint64
 	stop     func() bool
+	keys     []string // projection of the first argument (see project.go)
+	scratch  *sl.Dict // reused projected item
 }
 
 // RunnerOptions configures NewRunner.
@@ -133,7 +141,7 @@ func (p *Program) NewRunner(ctx context.Context, o RunnerOptions) (*Runner, erro
 			o.Print(msg)
 		}
 	}
-	r := &Runner{thread: th, maxSteps: o.MaxSteps}
+	r := &Runner{thread: th, maxSteps: o.MaxSteps, keys: p.keys}
 	if r.maxSteps == 0 {
 		r.maxSteps = DefaultMaxSteps
 	}

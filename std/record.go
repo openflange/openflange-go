@@ -171,12 +171,14 @@ func runSelect(ctx context.Context, n *adapter.Node, nio *adapter.IO) error {
 	out := nio.Out("out")
 	var ordinal int64
 	picked := make([]stream.Field, 0, len(fields))
+	scratch := make([]stream.Field, 0, 16)
 	return eachBatch(ctx, nio.In("in"), func(b stream.Batch) error {
 		buf := make([]byte, 0, b.Bytes())
 		ends := make([]int, 0, b.Len())
 		for _, it := range b.All() {
 			ordinal++
-			fs, isObj, err := it.Fields()
+			fs, isObj, err := it.AppendFields(scratch)
+			scratch = fs[:0]
 			if err != nil {
 				return err
 			}

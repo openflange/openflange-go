@@ -162,7 +162,7 @@ func (ev *evaluator) close() { ev.r.Close() }
 // eval evaluates the expression for one item.
 func (ev *evaluator) eval(ctx context.Context, it stream.Item) (sl.Value, error) {
 	ev.n++
-	v, err := starlark.ItemValue(it, ev.kind)
+	v, err := ev.r.ItemValue(it, ev.kind)
 	if err == nil {
 		ev.args[0] = v
 		v, err = ev.r.Call(ev.args[:]...)

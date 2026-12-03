@@ -92,6 +92,22 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 		if err != nil {
 			return errs.New(errs.Manifest, "%s: %s", im.Path, errs.As(err, errs.Manifest).Message).At(path, 0, 0)
 		}
+		// Initialise the module once now (sandboxed and step-bounded), so that
+		// a missing or mis-shaped entry point, a load() statement or failing
+		// top-level code is a validation error rather than a run failure.
+		stub := func(*sl.Thread, *sl.Builtin, sl.Tuple, []sl.Tuple) (sl.Value, error) { return sl.None, nil }
+		trial, terr := p.prog.NewRunner(ctx, RunnerOptions{MaxSteps: a.MaxSteps,
+			Builtins: map[string]*sl.Builtin{"emit": sl.NewBuiltin("emit", stub), "enabled": sl.NewBuiltin("enabled", stub)}})
+		if terr != nil {
+			if terr == context.Canceled || terr == context.DeadlineExceeded {
+				return terr
+			}
+			te := errs.As(terr, errs.Manifest)
+			e := errs.New(errs.Manifest, "%s: %s", im.Path, te.Message).At(path, 0, 0)
+			e.Hint, e.Details = te.Hint, te.Details
+			return e
+		}
+		trial.Close()
 	} else {
 		if len(m.Outputs) != 1 {
 			return errs.New(errs.Manifest, "an expression implementation needs exactly one output")
@@ -257,7 +273,7 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 		}
 		for _, it := range batch.All() {
 			ordinal++
-			v, err := ItemValue(it, inKind)
+			v, err := r.ItemValue(it, inKind)
 			if err != nil {
 				return itemErr(err, ordinal)
 			}
