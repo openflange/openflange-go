@@ -1046,7 +1046,98 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		}
 		plan.Nodes = append(plan.Nodes, n)
 	}
+	for _, st := range concatStalls(plan) {
+		c.add(errf(errs.Unsupported, safeyaml.Join(safeyaml.Join("nodes."+st.node, "inputs"), "in"),
+			"node %q concatenates two branches of the same stream: `%s` and `%s` both descend from %s, so the second branch can only be read after the first has ended while their common source cannot proceed without it being read — the pipeline would stall once the stream exceeds the bounded buffers",
+			st.node, st.first, st.second, st.source).WithNode(prefix+st.node).
+			WithHint("use `mode: interleave`, or materialise one branch first (for example write it with std:file-sink and concatenate in a second run); OpenFlange never buffers a stream without bound"))
+	}
 	return plan
+}
+
+type concatStall struct{ node, first, second, source string }
+
+// concatStalls finds the `std:merge` nodes in concat mode whose producers
+// share an upstream source. Concatenation reads its producers one after the
+// other; when two of them are fed by the same node (a broadcast output, or
+// two outputs of one node) or the same pipeline input, the common source
+// blocks on the branch that is not being read yet as soon as the bounded
+// buffers are full, and the first branch never ends: a deadlock. Each such
+// node is reported once.
+func concatStalls(plan *Plan) []concatStall {
+	producers := map[string][]*Edge{} // consumer node → incoming edges
+	for _, e := range plan.Edges {
+		if e.To.Node != "" {
+			producers[e.To.Node] = append(producers[e.To.Node], e)
+		}
+	}
+	// sources returns everything upstream of an endpoint: node ids, and
+	// pipeline inputs as "inputs.<name>".
+	memo := map[string]map[string]bool{}
+	var upstream func(node string) map[string]bool
+	upstream = func(node string) map[string]bool {
+		if m, ok := memo[node]; ok {
+			return m
+		}
+		m := map[string]bool{node: true}
+		memo[node] = m
+		for _, e := range producers[node] {
+			if e.From.Node == "" {
+				m["inputs."+e.From.Port] = true
+				continue
+			}
+			for k := range upstream(e.From.Node) {
+				m[k] = true
+			}
+		}
+		return m
+	}
+	of := func(e *Edge) map[string]bool {
+		if e.From.Node == "" {
+			return map[string]bool{"inputs." + e.From.Port: true}
+		}
+		return upstream(e.From.Node)
+	}
+	describe := func(k string) string {
+		if strings.HasPrefix(k, "inputs.") {
+			return "pipeline input `" + strings.TrimPrefix(k, "inputs.") + "`"
+		}
+		return "node `" + k + "`"
+	}
+	var out []concatStall
+	for _, n := range plan.Nodes {
+		if n.Resolved == "" || n.Manifest == nil || n.Manifest.Implementation.Name != "std:merge" {
+			continue
+		}
+		if mode, _ := n.Parameters["mode"].(string); mode != "concat" {
+			continue
+		}
+		var ins []*Edge
+		for _, e := range producers[n.ID] {
+			if e.To.Port == "in" {
+				ins = append(ins, e)
+			}
+		}
+		sort.Slice(ins, func(i, j int) bool { return ins[i].To.Index < ins[j].To.Index })
+	search:
+		for j := 1; j < len(ins); j++ {
+			later := of(ins[j])
+			for i := 0; i < j; i++ {
+				var shared []string
+				for k := range of(ins[i]) {
+					if later[k] {
+						shared = append(shared, k)
+					}
+				}
+				if len(shared) > 0 {
+					sort.Strings(shared)
+					out = append(out, concatStall{n.ID, ins[i].From.String(), ins[j].From.String(), describe(shared[0])})
+					break search
+				}
+			}
+		}
+	}
+	return out
 }
 
 func listOrNone(l []string) string {

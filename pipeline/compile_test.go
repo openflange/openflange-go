@@ -1083,3 +1083,36 @@ func TestLocalReferenceCannotEscapeRoot(t *testing.T) {
 		t.Fatalf("want E_PATH or E_REF, got %v", l)
 	}
 }
+
+// std:merge in concat mode reads its producers one after the other. Two
+// producers that descend from one source deadlock once the stream exceeds
+// the bounded buffers, so the compiler refuses the shape (std/v0.1 §5.3).
+func TestConcatOverBranchesOfOneStreamIsRefused(t *testing.T) {
+	merge := func(mode, a, b string) string {
+		return "  both:\n    pipe: std:merge\n    inputs: {in: {from: [" + a + ", " + b + "]}}\n    parameters: {mode: " + mode + "}\noutputs:\n  out: {from: both.outputs.out}\n"
+	}
+	two := "nodes:\n  evens:\n    pipe: std:filter\n    inputs: {in: {from: inputs.x}}\n    parameters: {expr: 'item % 2 == 0'}\n" +
+		"  odds:\n    pipe: std:filter\n    inputs: {in: {from: inputs.x}}\n    parameters: {expr: 'item % 2 == 1'}\n"
+	split := "nodes:\n  src:\n    pipe: std:map\n    inputs: {in: {from: inputs.x}}\n    parameters: {expr: 'item'}\n" +
+		"  evens:\n    pipe: std:filter\n    inputs: {in: {from: src.outputs.out}}\n    parameters: {expr: 'item % 2 == 0'}\n"
+	root := project(t, map[string]string{
+		"broadcast-input.yaml": pl(two + merge("concat", "evens.outputs.out", "odds.outputs.out")),
+		"broadcast-node.yaml":  pl(split + merge("concat", "evens.outputs.out", "src.outputs.out")),
+		"two-outputs.yaml":     pl("nodes:\n  f:\n    pipe: std:filter\n    inputs: {in: {from: inputs.x}}\n    parameters: {expr: 'item > 0'}\n" + merge("concat", "f.outputs.out", "f.outputs.rejected")),
+		"interleave.yaml":      pl(two + merge("interleave", "evens.outputs.out", "odds.outputs.out")),
+		"independent.yaml": pl("nodes:\n  a:\n    pipe: std:filter\n    inputs: {in: {from: inputs.x}}\n    parameters: {expr: 'item > 0'}\n" +
+			merge("concat", "a.outputs.out", "inputs.y")),
+	})
+	for file, source := range map[string]string{"broadcast-input.yaml": "pipeline input `x`", "broadcast-node.yaml": "pipeline input `x`", "two-outputs.yaml": "node `f`"} {
+		_, l := compile(t, root, file, openflange.CompileOptions{})
+		e := find(l, errs.Unsupported)
+		if e == nil || len(l) != 1 || e.Node != "both" || !strings.Contains(e.Message, "both descend from "+source) || !strings.Contains(e.Hint, "mode: interleave") || e.Line == 0 {
+			t.Errorf("%s: want one E_UNSUPPORTED naming %s, got %v", file, source, l)
+		}
+	}
+	for _, file := range []string{"interleave.yaml", "independent.yaml"} {
+		if _, l := compile(t, root, file, openflange.CompileOptions{}); len(l) != 0 {
+			t.Errorf("%s: %v", file, l)
+		}
+	}
+}
