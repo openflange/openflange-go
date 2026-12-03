@@ -93,7 +93,8 @@ func TestServeStartupAndRefusals(t *testing.T) {
 		}
 	}
 	// a pipe that needs a grant is refused at startup, with the flag in the hint
-	if r := cli(t, "", "serve", "./examples/go-multiport-validate", "--addr", "127.0.0.1:0"); r.code != 2 || !strings.Contains(r.stderr, "--grant subprocess") {
+	// (a script pipe: everything it needs is in the repository, nothing is built)
+	if r := cli(t, "", "serve", "./examples/batch-python", "--addr", "127.0.0.1:0"); r.code != 2 || !strings.Contains(r.stderr, "--grant subprocess") {
 		t.Errorf("ungranted pipe: %+v", r)
 	}
 
