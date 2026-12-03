@@ -446,3 +446,55 @@ func TestBatchCheckAndCapabilities(t *testing.T) {
 		t.Error("SupportsBatch")
 	}
 }
+
+// Batch mode coexists with the multi-port endpoints: the batched input and
+// its answers use stdin/stdout, an additional output streams ordinarily
+// (one item per line) over its loopback endpoint.
+func TestBatchWithAdditionalOutputPort(t *testing.T) {
+	needPython(t)
+	for _, delivery := range []string{"lines", "file"} {
+		t.Run(delivery, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			body := `#!/usr/bin/env python3
+import json, os, sys, urllib.request
+cfg = json.load(open(os.environ["OPENFLANGE_CONFIG"]))
+odd = []
+for line in sys.stdin:
+    if cfg["batch"]["delivery"] == "file":
+        req = json.loads(line)
+        items = [json.loads(l) for l in open(req["input"])]
+    else:
+        items = json.loads(line)
+    even = [x for x in items if x % 2 == 0]
+    odd += [x for x in items if x % 2]
+    if cfg["batch"]["delivery"] == "file":
+        open(req["output"], "w").write("".join(json.dumps(x) + "\n" for x in even))
+        print('{"ok": true}', flush=True)
+    else:
+        print(json.dumps(even), flush=True)
+port = cfg["outputs"]["odd"]
+if port["enabled"]:
+    r = urllib.request.Request(port["url"], data="".join(json.dumps(x) + "\n" for x in odd).encode(), method="POST",
+        headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": port["mediaType"]})
+    urllib.request.urlopen(r).read()
+`
+			dir := pipeDir(t, "id: split\nbatch: {maxItems: 4, delivery: "+delivery+"}\ninputs:\n  in: {}\noutputs:\n  even: {}\n  odd: {required: false}\nimplementation: {type: executable, command: [\"./p.py\"], stdout: even}\npermissions: {subprocess: true}\n",
+				map[string]string{"p.py": body})
+			plan, err := compile(t, exec.New(), dir, trusted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			even, odd := &stream.Collector{}, &stream.Collector{}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if _, err := runner.Run(ctx, plan, runner.Options{Inputs: map[string]stream.Reader{"in": stream.FromItems(numbers(10)...)},
+				Outputs: map[string]stream.Writer{"even": even, "odd": odd}}); err != nil {
+				t.Fatal(err)
+			}
+			if e, o := strings.Join(even.Strings(), ","), strings.Join(odd.Strings(), ","); e != "0,2,4,6,8" || o != "1,3,5,7,9" {
+				t.Errorf("even %s, odd %s", e, o)
+			}
+			empty()
+		})
+	}
+}

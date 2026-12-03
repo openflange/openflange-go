@@ -150,7 +150,7 @@ func (a *Adapter) lookPath(file string) (string, error) {
 // PATH so that `openflange version --capabilities` is truthful.
 func (a *Adapter) Capabilities() []adapter.Capability {
 	caps := []adapter.Capability{{Adapter: "exec", Type: manifest.ImplExecutable, Location: adapter.Subprocess, Available: true, Batch: true,
-		Detail: "CLI protocol: stdin/stdout" + map[bool]string{true: " + additional ports over authenticated loopback HTTP", false: " (single input, single output; additional ports not available)"}[a.Extra != nil]}}
+		Detail: "CLI protocol: stdin/stdout" + map[bool]string{true: " + additional ports over authenticated loopback HTTP", false: " (single input, single output; additional ports not available)"}[a.Extra != nil] + "; batch mode (delivery lines and file)"}}
 	langs := make([]string, 0, len(manifest.ScriptInterpreters))
 	for l := range manifest.ScriptInterpreters {
 		langs = append(langs, l)
