@@ -1,0 +1,20 @@
+# These tests never call the API: they only check that the pipe is REFUSED
+# unless every permission is granted. There is deliberately no test that runs it.
+spec: openflange.org/test/v0.1
+tests:
+  - name: refused without any grant
+    inputs:
+      feedback: {values: [{id: 1, text: "hello"}]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}
+
+  - name: refused with subprocess and network but without remoteData and the secret
+    grants:
+      subprocess: true
+      network: ["api.anthropic.com:443"]
+    inputs:
+      feedback: {values: [{id: 1, text: "hello"}]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

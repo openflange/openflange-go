@@ -1,0 +1,53 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: every record leaves on exactly one of the three outputs
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positive:
+          values:
+            - {id: 1, text: "Great service, I love the new dashboard!", label: positive, confidence: 0.9, reason: "2 positive word(s)"}
+            - {id: 6, text: "Excellent quality, fast and friendly support. Thank you!", label: positive, confidence: 0.9, reason: "4 positive word(s)"}
+        negative:
+          values:
+            - {id: 2, text: "The delivery was late and the box arrived broken.", label: negative, confidence: 0.9, reason: "2 negative word(s)"}
+        uncertain:
+          values:
+            - {id: 3, text: "It arrived on Tuesday.", label: uncertain, confidence: 0, reason: "no sentiment words"}
+            - {id: 4, text: "Fast delivery, but the support was terrible.", label: uncertain, confidence: 0, reason: "mixed signals"}
+            - {id: 5, text: "Not good at all, I want a refund.", label: uncertain, confidence: 0, reason: "negation next to a positive word"}
+
+  # The next test is the shared contract: the same assertions pass for
+  # classify-feedback-llm (see its tests). Structure only, no exact text.
+  - name: contract — three outputs, one record shape
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positive:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: positive}, confidence: {type: number, minimum: 0, maximum: 1}}}
+        negative:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: negative}, confidence: {type: number, minimum: 0, maximum: 1}}}
+        uncertain:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: uncertain}, confidence: {type: number, minimum: 0, maximum: 1}}}
+
+  - name: missing or empty text is uncertain, not an error
+    inputs:
+      feedback: {values: [{id: 1, text: ""}, {id: 2, text: null}, {id: 3, text: "   "}]}
+    expect:
+      outputs:
+        positive: {count: 0}
+        negative: {count: 0}
+        uncertain:
+          count: 3
+          schema: {properties: {reason: {const: "no text"}}}
+
+  - name: empty stream
+    inputs:
+      feedback: {values: []}
+    expect:
+      outputs:
+        positive: {count: 0}
+        negative: {count: 0}
+        uncertain: {count: 0}

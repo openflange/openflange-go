@@ -1,0 +1,56 @@
+# requires: python3
+spec: openflange.org/test/v0.1
+tests:
+  - name: one unit vector of 8 numbers per record (structure)
+    grants: {subprocess: true}
+    inputs:
+      texts: {values: [{id: 1, text: "late delivery"}, {id: 2, text: "delivery was late"}, {id: 3, text: "great dashboard"}]}
+    expect:
+      outputs:
+        embeddings:
+          count: 3
+          schema:
+            type: object
+            required: [id, embedding]
+            properties:
+              embedding: {type: array, minItems: 8, maxItems: 8, items: {type: number, minimum: -1, maximum: 1}}
+
+  # exact vectors only because the mock embedder is deterministic
+  - name: the mock embedder is deterministic
+    grants: {subprocess: true}
+    inputs:
+      texts: {values: [{id: 1, text: "late delivery"}, {id: 4, text: ""}]}
+    expect:
+      outputs:
+        embeddings:
+          values:
+            - {id: 1, embedding: [0, 0, 0, 0.707107, 0, 0.707107, 0, 0]}
+            - {id: 4, embedding: [0, 0, 0, 0, 0, 0, 0, 0]}
+          tolerance: 1e-6
+
+  - name: the number of dimensions is a parameter
+    grants: {subprocess: true}
+    parameters: {dimensions: 4}
+    inputs:
+      texts: {values: [{id: 1, text: "late delivery"}]}
+    expect:
+      outputs:
+        embeddings:
+          schema: {properties: {embedding: {type: array, minItems: 4, maxItems: 4}}}
+
+  - name: one dimension is refused before the run
+    grants: {subprocess: true}
+    parameters: {dimensions: 1}
+    inputs:
+      texts: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
+
+  - name: a record without text fails the run
+    grants: {subprocess: true}
+    inputs:
+      texts: {values: [{id: 1}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

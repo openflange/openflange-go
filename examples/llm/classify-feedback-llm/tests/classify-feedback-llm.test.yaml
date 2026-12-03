@@ -1,0 +1,59 @@
+# requires: python3
+spec: openflange.org/test/v0.1
+tests:
+  # The shared contract: these assertions are the same as in
+  # classify-feedback-rules. Structure only — a model's wording is not asserted.
+  - name: contract — three outputs, one record shape
+    grants: {subprocess: true}
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positive:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: positive}, confidence: {type: number, minimum: 0, maximum: 1}}}
+        negative:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: negative}, confidence: {type: number, minimum: 0, maximum: 1}}}
+        uncertain:
+          schema: {type: object, required: [id, text, label, confidence, reason], properties: {label: {const: uncertain}, confidence: {type: number, minimum: 0, maximum: 1}}}
+
+  # The mock provider is deterministic, so counts can be asserted here. With a
+  # real model keep only the schema assertions above.
+  - name: with the mock provider, the six sample records split 2 / 2 / 2
+    grants: {subprocess: true}
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positive: {count: 2}
+        negative: {count: 2}
+        uncertain: {count: 2}
+
+  - name: a low-confidence label is routed to uncertain, with the reason
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 1, text: "It was good."}]}
+    expect:
+      outputs:
+        positive: {count: 0}
+        negative: {count: 0}
+        uncertain:
+          values: [{id: 1, text: "It was good.", label: uncertain, confidence: 0.65, reason: "low confidence: model said positive"}]
+
+  - name: an unusable model reply is routed to uncertain, never dropped
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 1, text: ""}]}
+    expect:
+      outputs:
+        positive: {count: 0}
+        negative: {count: 0}
+        uncertain:
+          count: 1
+          schema: {properties: {reason: {const: "unusable model reply"}}}
+
+  - name: without the subprocess grant the pipeline is refused
+    inputs:
+      feedback: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

@@ -1,3 +1,4 @@
+# requires: Rscript
 spec: openflange.org/test/v0.1
 tests:
   - name: 10, 20, 30 gives count 3, mean 20, median 20, sd 10

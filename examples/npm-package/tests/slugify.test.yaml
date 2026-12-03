@@ -1,3 +1,4 @@
+# requires: node
 spec: openflange.org/test/v0.1
 tests:
   - name: titles become slugs

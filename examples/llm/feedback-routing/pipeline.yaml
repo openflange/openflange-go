@@ -1,0 +1,32 @@
+# AI decision routing, built from ordinary pipes:
+#
+#   feedback ─▶ classify ─┬─ positive ──▶ value ─▶ stats (R) ─▶ positiveStats
+#                         ├─ negative ──▶ summarise (LLM) ────▶ negativeSummary (text)
+#                         └─ uncertain ──────────────────────▶ review (for a human)
+spec: openflange.org/pipeline/v0.1
+nodes:
+  classify:
+    pipe: ../classify-feedback-llm      # swap for ../classify-feedback-rules: same contract
+    inputs:
+      feedback: {from: inputs.feedback}
+    grants: {subprocess: true}
+  value:
+    pipe: std:map
+    inputs:
+      in: {from: classify.outputs.positive}
+    parameters:
+      expr: '{"value": item["confidence"]}'
+  stats:
+    pipe: ../../r-summary
+    inputs:
+      records: {from: value.outputs.out}
+    grants: {subprocess: true}
+  summarise:
+    pipe: ../llm-summarise
+    inputs:
+      feedback: {from: classify.outputs.negative}
+    grants: {subprocess: true}
+outputs:
+  positiveStats: {from: stats.outputs.summary}
+  negativeSummary: {from: summarise.outputs.summary}
+  review: {from: classify.outputs.uncertain}

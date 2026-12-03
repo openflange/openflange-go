@@ -1,0 +1,50 @@
+# requires: python3, Rscript
+spec: openflange.org/test/v0.1
+tests:
+  - name: positive to statistics, negative to a summary, uncertain to review
+    grants: {subprocess: true}
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positiveStats:
+          count: 1
+          schema:
+            type: object
+            required: [count, mean, median, sd]
+            properties: {count: {type: integer, minimum: 0}}
+        review:
+          schema:
+            type: object
+            required: [id, text, label, reason]
+            properties: {label: {const: uncertain}}
+
+  # exact numbers and text only because every provider is a deterministic mock
+  - name: with the mock providers the result is exact
+    grants: {subprocess: true}
+    inputs:
+      feedback: {file: feedback.ndjson}
+    expect:
+      outputs:
+        positiveStats:
+          values: [{count: 2, mean: 0.91, median: 0.91, sd: 0.0848528137}]
+          tolerance: 1e-9
+        negativeSummary: {file: expected-summary.txt}
+        review: {count: 2}
+
+  - name: nothing positive still gives statistics (count 0), nothing is lost
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 3, text: "It arrived on Tuesday."}]}
+    expect:
+      outputs:
+        positiveStats:
+          values: [{count: 0, mean: null, median: null, sd: null}]
+        review: {count: 1}
+
+  - name: without the subprocess grant the pipeline is refused
+    inputs:
+      feedback: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

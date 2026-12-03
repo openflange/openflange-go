@@ -1,3 +1,4 @@
+# requires: duckdb
 spec: openflange.org/test/v0.1
 tests:
   - name: orders and total per customer

@@ -1,0 +1,36 @@
+# The same routing without R and without a model in the classifier:
+#
+#   feedback ─▶ classify (rules) ─┬─ positive ──▶ value ─▶ window ─▶ stats (Starlark) ─▶ positiveStats
+#                                 ├─ negative ──▶ summarise (LLM) ───────────────────▶ negativeSummary (text)
+#                                 └─ uncertain ─────────────────────────────────────▶ review (for a human)
+spec: openflange.org/pipeline/v0.1
+nodes:
+  classify:
+    pipe: ../classify-feedback-rules    # the only line that differs in the classifier
+    inputs:
+      feedback: {from: inputs.feedback}
+  value:
+    pipe: std:map
+    inputs:
+      in: {from: classify.outputs.positive}
+    parameters:
+      expr: '{"value": item["confidence"]}'
+  window:
+    pipe: std:window                    # one window holding every positive record (up to 100000)
+    inputs:
+      in: {from: value.outputs.out}
+    parameters:
+      size: 100000
+  stats:
+    pipe: ./window-stats
+    inputs:
+      windows: {from: window.outputs.out}
+  summarise:
+    pipe: ../llm-summarise
+    inputs:
+      feedback: {from: classify.outputs.negative}
+    grants: {subprocess: true}
+outputs:
+  positiveStats: {from: stats.outputs.stats}
+  negativeSummary: {from: summarise.outputs.summary}
+  review: {from: classify.outputs.uncertain}

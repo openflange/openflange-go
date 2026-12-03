@@ -1,0 +1,19 @@
+# feedback ─▶ label (model) ─▶ route (deterministic) ─▶ positive | negative | uncertain
+spec: openflange.org/pipeline/v0.1
+nodes:
+  label:
+    pipe: ./label
+    inputs:
+      feedback: {from: inputs.feedback}
+    grants:
+      subprocess: true
+  route:
+    pipe: ./route
+    inputs:
+      labelled: {from: label.outputs.labelled}
+    parameters:
+      minConfidence: {$param: minConfidence}
+outputs:
+  positive: {from: route.outputs.positive}
+  negative: {from: route.outputs.negative}
+  uncertain: {from: route.outputs.uncertain}

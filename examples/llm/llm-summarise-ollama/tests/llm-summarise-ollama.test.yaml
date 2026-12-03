@@ -1,0 +1,11 @@
+# These tests need no Ollama server: they only check the permission refusal.
+# There is deliberately no test that calls a model.
+spec: openflange.org/test/v0.1
+tests:
+  - name: refused without the loopback network grant
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 1, text: "hello"}]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

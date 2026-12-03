@@ -1,0 +1,34 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: routes by label, and by confidence
+    inputs:
+      labelled:
+        values:
+          - {id: 1, label: positive, confidence: 0.9, reason: model reply}
+          - {id: 2, label: negative, confidence: 0.7, reason: model reply}
+          - {id: 3, label: positive, confidence: 0.69, reason: model reply}
+          - {id: 4, label: uncertain, confidence: 0.9, reason: model reply}
+          - {id: 5, label: angry, confidence: 0.9, reason: model reply}
+          - {id: 6, label: positive, confidence: "high", reason: model reply}
+    expect:
+      outputs:
+        positive:
+          values: [{id: 1, label: positive, confidence: 0.9, reason: model reply}]
+        negative:
+          values: [{id: 2, label: negative, confidence: 0.7, reason: model reply}]
+        uncertain:
+          values:
+            - {id: 3, label: uncertain, confidence: 0.69, reason: "low confidence: model said positive"}
+            - {id: 4, label: uncertain, confidence: 0.9, reason: model reply}
+            - {id: 5, label: uncertain, confidence: 0, reason: label outside the contract}
+            - {id: 6, label: uncertain, confidence: 0, reason: label outside the contract}
+
+  - name: the threshold is a parameter
+    parameters: {minConfidence: 0.95}
+    inputs:
+      labelled: {values: [{id: 1, label: positive, confidence: 0.9, reason: model reply}]}
+    expect:
+      outputs:
+        positive: {count: 0}
+        negative: {count: 0}
+        uncertain: {count: 1}

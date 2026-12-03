@@ -1,0 +1,27 @@
+# feedback ─▶ extract (model) ─▶ std:validate-schema ─┬▶ extracted (matches the schema)
+#                                                     └▶ rejected  ({item, errors})
+spec: openflange.org/pipeline/v0.1
+nodes:
+  extract:
+    pipe: ./model
+    inputs:
+      feedback: {from: inputs.feedback}
+    grants:
+      subprocess: true
+  validate:
+    pipe: std:validate-schema
+    inputs:
+      in: {from: extract.outputs.candidates}
+    parameters:
+      schema:
+        type: object
+        required: [id, rating, topic, email]
+        additionalProperties: false
+        properties:
+          id: {}
+          rating: {type: integer, minimum: 1, maximum: 5}
+          topic: {enum: [delivery, billing, support, other]}
+          email: {type: [string, "null"]}
+outputs:
+  extracted: {from: validate.outputs.valid}
+  rejected: {from: validate.outputs.rejected}

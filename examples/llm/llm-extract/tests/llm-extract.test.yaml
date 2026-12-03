@@ -1,0 +1,52 @@
+# requires: python3
+spec: openflange.org/test/v0.1
+tests:
+  - name: valid results are extracted, invalid ones are rejected with errors
+    grants: {subprocess: true}
+    inputs:
+      feedback:
+        values:
+          - {id: 1, text: "4/5. Delivery was quick. Reach me at ada@example.com"}
+          - {id: 2, text: "The agent was helpful, 5 stars"}
+          - {id: 3, text: "I was charged twice."}
+          - {id: 4, text: "9/5 would buy again"}
+    expect:
+      outputs:
+        extracted:
+          count: 2
+          schema:
+            type: object
+            required: [id, rating, topic, email]
+            properties:
+              rating: {type: integer, minimum: 1, maximum: 5}
+              topic: {enum: [delivery, billing, support, other]}
+          # exact values only because the mock provider is deterministic
+          values:
+            - {id: 1, rating: 4, topic: delivery, email: ada@example.com}
+            - {id: 2, rating: 5, topic: support, email: null}
+        rejected:
+          count: 2
+          schema:
+            type: object
+            required: [item, errors]
+            properties:
+              errors: {type: array, minItems: 1}
+
+  - name: without rejected, an invalid model result fails the run
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 3, text: "I was charged twice."}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}
+
+  - name: empty stream
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: []}
+    expect:
+      outputs:
+        extracted: {count: 0}
+        rejected: {count: 0}
