@@ -1,11 +1,12 @@
 package runner
 
 import (
-	"github.com/openflange/openflange-go/adapter"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/errs"
 	"github.com/openflange/openflange-go/pipeline"
 	"github.com/openflange/openflange-go/stream"
@@ -73,6 +74,30 @@ type NodeReport struct {
 	DurationMs int64          `json:"durationMs"`
 	Ports      PortsReport    `json:"ports"`
 	Usage      map[string]any `json:"usage,omitempty"`
+	// Batch holds the batch statistics of a node in batch mode.
+	Batch *BatchReport `json:"batch,omitempty"`
+}
+
+// BatchReport describes how a node in batch mode received its input
+// (pipeline/v0.1 section 10; experimental). Every delivered batch is counted
+// under exactly one of the three flush reasons.
+type BatchReport struct {
+	// Batches is the number of batches delivered to the implementation.
+	Batches int `json:"batches"`
+	// MaxBatchItems is the size of the largest batch and AvgBatchItems the
+	// mean size (items delivered / batches; 0 when there was none).
+	MaxBatchItems int     `json:"maxBatchItems"`
+	AvgBatchItems float64 `json:"avgBatchItems"`
+	// WaitFlushes counts batches delivered below maxItems because maxWaitMs
+	// had elapsed (with maxWaitMs 0: every batch that was neither full nor
+	// the remainder), MaxFlushes those that held maxItems items, EOFFlushes
+	// the remainder at the end of the input.
+	WaitFlushes int `json:"waitFlushes"`
+	MaxFlushes  int `json:"maxFlushes"`
+	EOFFlushes  int `json:"eofFlushes"`
+	// HighWaterItems is the largest number of items held for the node at one
+	// time: the batch in flight plus the accumulating one (≤ 2 × maxItems).
+	HighWaterItems int `json:"highWaterItems"`
 }
 
 // PortsReport groups port reports by direction.
@@ -152,6 +177,7 @@ type nodeRun struct {
 	// one-to-one enforcement
 	oneIn, oneOut *portStat
 	spool         adapter.SpoolSlot // batch mode: the adapter's hook into the slicer
+	slicer        *stream.Slicer    // batch mode: the slicer in front of the node
 }
 
 func (n *nodeRun) addUsage(u map[string]any) {
@@ -206,6 +232,18 @@ func (n *nodeRun) report(now time.Time) *NodeReport {
 	}
 	for k, p := range n.outs {
 		r.Ports.Outputs[k] = p.report()
+	}
+	if n.plan != nil && n.plan.Batch != nil {
+		var st stream.SlicerStats
+		if n.slicer != nil {
+			st = n.slicer.Stats()
+		}
+		b := &BatchReport{Batches: st.Slices, MaxBatchItems: st.Largest, WaitFlushes: st.WaitFlushes, MaxFlushes: st.MaxFlushes,
+			EOFFlushes: st.EOFFlushes, HighWaterItems: st.HighWater}
+		if st.Slices > 0 {
+			b.AvgBatchItems = math.Round(float64(st.Items)/float64(st.Slices)*100) / 100
+		}
+		r.Batch = b
 	}
 	n.mu.Lock()
 	if len(n.usage) > 0 {

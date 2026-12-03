@@ -2,9 +2,11 @@ package runner_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand"
 	"strings"
 	"sync/atomic"
@@ -332,6 +334,25 @@ outputs:
 	for name, b := range rep.Buffers {
 		if b.HighWater > b.Capacity {
 			t.Errorf("edge %s: high water %d above capacity %d", name, b.HighWater, b.Capacity)
+		}
+	}
+	// per-node batch statistics: only the node in batch mode has them, every
+	// batch has exactly one flush reason and the two-slot bound holds
+	if rep.Nodes["pass"].Batch != nil {
+		t.Errorf("a node that is not in batch mode reports batch statistics")
+	}
+	b := rep.Nodes["slices"].Batch
+	if b == nil || b.Batches < n/7 || b.MaxBatchItems != 7 || b.HighWaterItems > 14 || b.HighWaterItems < 7 ||
+		b.WaitFlushes+b.MaxFlushes+b.EOFFlushes != b.Batches || b.EOFFlushes > 1 || b.MaxFlushes == 0 {
+		t.Errorf("batch statistics: %+v", b)
+	}
+	if b != nil && math.Abs(b.AvgBatchItems*float64(b.Batches)-n) > float64(b.Batches)*0.01 {
+		t.Errorf("avgBatchItems %v × %d batches is not %d items", b.AvgBatchItems, b.Batches, n)
+	}
+	js, _ := json.Marshal(rep.Nodes["slices"])
+	for _, key := range []string{`"batch":{"batches":`, `"maxBatchItems":7`, `"avgBatchItems":`, `"waitFlushes":`, `"maxFlushes":`, `"eofFlushes":`, `"highWaterItems":`} {
+		if !strings.Contains(string(js), key) {
+			t.Errorf("node report lacks %s: %s", key, js)
 		}
 	}
 }

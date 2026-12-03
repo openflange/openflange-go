@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -425,6 +426,9 @@ func runRun(a *app, p *parsed) int {
 		for _, id := range ids {
 			n := rep.Nodes[id]
 			u.errf("  %-24s %-9s %6dms  in %s  out %s\n", id, n.State, n.DurationMs, portCounts(n.Ports.Inputs), portCounts(n.Ports.Outputs))
+			if b := n.Batch; b != nil {
+				u.errf("  %-24s %s\n", "", batchSummary(b))
+			}
 		}
 	}
 	if runErr != nil && rep.State != runner.Cancelled && !u.jsonOut {
@@ -497,6 +501,17 @@ func runSummary(u *ui, plan *pipeline.Plan, rep *runner.Report) string {
 		s += " (partial output was written)"
 	}
 	return s
+}
+
+// batchSummary is the one-line form of a node's batch statistics shown with
+// --verbose, e.g. "batch: 40 batches, avg 250 items (max 256); 38 full, 1 wait, 1 eof; high water 512".
+func batchSummary(b *runner.BatchReport) string {
+	if b.Batches == 0 {
+		return "batch: no batches"
+	}
+	return fmt.Sprintf("batch: %d %s, avg %s items (max %d); %d full, %d wait, %d eof; high water %d",
+		b.Batches, plural(b.Batches, "batch", "batches"), strconv.FormatFloat(b.AvgBatchItems, 'f', -1, 64), b.MaxBatchItems,
+		b.MaxFlushes, b.WaitFlushes, b.EOFFlushes, b.HighWaterItems)
 }
 
 func unitFor(k stream.Kind, n int64) string {

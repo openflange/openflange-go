@@ -386,6 +386,7 @@ func (r *run) input(nr *nodeRun, stat *portStat, src stream.Reader, pipe *stream
 		return &countingReader{r: src, stat: stat, pipe: pipe}
 	}
 	sl := stream.NewSlicer(src, b.MaxItems, b.MaxWait(), stream.SlicerOptions{Clock: r.opts.Clock, Spool: nr.spool.Call})
+	nr.slicer = sl
 	return &countingReader{r: sl, stat: stat, pipe: pipe, slicer: sl}
 }
 

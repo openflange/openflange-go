@@ -330,6 +330,8 @@ func (it Item) Elements() (elems []Item, ok bool, err error) {
 type Batch struct {
 	items []Item
 	size  int
+	// spooled > 0: the items are not in memory (see SpooledBatch)
+	spooled int
 }
 
 // MaxBatchItems is the default maximum number of items per batch.
@@ -348,8 +350,24 @@ func NewBatch(items []Item) Batch {
 // BatchOf creates a batch from the given items.
 func BatchOf(items ...Item) Batch { return NewBatch(items) }
 
+// SpooledBatch describes n items of size payload bytes that are stored
+// somewhere else — a batch file written through SlicerOptions.Spool — and are
+// not held in memory. Len and Bytes report them, so counters stay right; All
+// yields nothing, Items is empty and At panics. Only a Slicer whose Spool
+// keeps the items returns such a batch, and only the adapter that registered
+// that Spool reads it.
+func SpooledBatch(n, size int) Batch { return Batch{size: size, spooled: n} }
+
+// Spooled reports whether the batch's items are stored outside memory.
+func (b Batch) Spooled() bool { return b.spooled > 0 }
+
 // Len returns the number of items.
-func (b Batch) Len() int { return len(b.items) }
+func (b Batch) Len() int {
+	if b.spooled > 0 {
+		return b.spooled
+	}
+	return len(b.items)
+}
 
 // Bytes returns the total payload size of the items in bytes.
 func (b Batch) Bytes() int { return b.size }
@@ -374,4 +392,4 @@ func (b Batch) Slice(i, j int) Batch { return NewBatch(b.items[i:j:j]) }
 // Items returns a copy of the items.
 func (b Batch) Items() []Item { return append([]Item(nil), b.items...) }
 
-func (b Batch) String() string { return fmt.Sprintf("Batch(%d items, %d bytes)", len(b.items), b.size) }
+func (b Batch) String() string { return fmt.Sprintf("Batch(%d items, %d bytes)", b.Len(), b.size) }

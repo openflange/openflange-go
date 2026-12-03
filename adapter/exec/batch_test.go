@@ -8,8 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +120,11 @@ func TestBatchLinesPython(t *testing.T) {
 	n := res.rep.Nodes["sizes"]
 	if n.Ports.Inputs["in"].Records != 10 || n.Ports.Outputs["out"].Records != 10 {
 		t.Errorf("counters count items: %+v", n.Ports)
+	}
+	// the run report says how the input was cut: 4 + 4 (full) + 2 (end of input)
+	want := runner.BatchReport{Batches: 3, MaxBatchItems: 4, AvgBatchItems: 3.33, MaxFlushes: 2, EOFFlushes: 1, HighWaterItems: n.Batch.HighWaterItems}
+	if n.Batch == nil || *n.Batch != want || n.Batch.HighWaterItems < 4 || n.Batch.HighWaterItems > 8 {
+		t.Errorf("batch statistics: %+v", n.Batch)
 	}
 }
 
@@ -305,6 +313,95 @@ func TestBatchFileLongRunning(t *testing.T) {
 	if n := res.rep.Nodes["p"]; n.Ports.Inputs["in"].Records != 10 || n.Ports.Outputs["out"].Records != 10 {
 		t.Errorf("counters: %+v", n.Ports)
 	}
+}
+
+// File delivery never holds a batch in memory as well as in its file: 200,000
+// records in ONE batch pass through the runner with a heap that stays far
+// below the size of the batch, and the counters still count every item.
+func TestBatchFileDoesNotHoldTheBatchInMemory(t *testing.T) {
+	const n, maxItems = 200_000, 200_000
+	_, empty := privateTmp(t)
+	dir := pipeDir(t, batchFront("copy", fmt.Sprintf("{maxItems: %d, maxWaitMs: 60000, delivery: file}", maxItems),
+		`["cp", "{batch.input}", "{batch.output}"]`, "cardinality: one-to-one\n"), map[string]string{})
+	plan, err := compile(t, exec.New(), dir, trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := strings.Repeat("x", 100)
+	next, payload := 0, int64(0)
+	src := stream.ReaderFunc(func(ctx context.Context) (stream.Batch, error) {
+		if next >= n {
+			return stream.Batch{}, io.EOF
+		}
+		items := make([]stream.Item, 0, 256)
+		for ; len(items) < 256 && next < n; next++ {
+			it := stream.Raw([]byte(fmt.Sprintf(`{"id":%d,"pad":"%s"}`, next, pad)))
+			payload += int64(it.Len())
+			items = append(items, it)
+		}
+		return stream.NewBatch(items), nil
+	})
+	got, last := 0, ""
+	sink := stream.WriterFunc(func(ctx context.Context, b stream.Batch) error {
+		got += b.Len()
+		last = b.At(b.Len() - 1).String()
+		return nil
+	})
+
+	defer debug.SetGCPercent(debug.SetGCPercent(10)) // collect eagerly: the heap then tracks what is really held
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapAlloc
+	var peak atomic.Uint64
+	stop, sampled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sampled)
+		var m runtime.MemStats
+		for {
+			runtime.ReadMemStats(&m)
+			if m.HeapAlloc > peak.Load() {
+				peak.Store(m.HeapAlloc)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	rep, err := runner.Run(ctx, plan, runner.Options{Inputs: map[string]stream.Reader{"in": src}, Outputs: map[string]stream.Writer{"out": sink}})
+	close(stop)
+	<-sampled
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != n || !strings.HasPrefix(last, fmt.Sprintf(`{"id":%d,`, n-1)) {
+		t.Fatalf("%d of %d items came back; last %s", got, n, clipText(last))
+	}
+	node := rep.Nodes["copy"]
+	if in, out := node.Ports.Inputs["in"], node.Ports.Outputs["out"]; in.Records != n || in.Bytes != payload || out.Records != n || out.Bytes != payload {
+		t.Errorf("counters: in %+v out %+v, want %d records and %d bytes", in, out, n, payload)
+	}
+	if b := node.Batch; b == nil || b.Batches != 1 || b.MaxBatchItems != n || b.HighWaterItems != n || b.MaxFlushes != 1 {
+		t.Errorf("batch statistics: %+v", node.Batch)
+	}
+	grown := int64(peak.Load()) - int64(base)
+	t.Logf("batch payload %.1f MiB; heap grew by at most %.1f MiB", float64(payload)/(1<<20), float64(grown)/(1<<20))
+	if grown > payload/3 {
+		t.Errorf("the heap grew by %.1f MiB while a %.1f MiB batch was delivered as a file: the batch was held in memory",
+			float64(grown)/(1<<20), float64(payload)/(1<<20))
+	}
+	empty()
+}
+
+func clipText(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "…"
+	}
+	return s
 }
 
 func TestBatchFileLongRunningErrors(t *testing.T) {

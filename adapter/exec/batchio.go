@@ -145,18 +145,20 @@ func (b *batchFiles) out(k int) string {
 }
 
 // spool appends items to the input file of slice k (stream.SlicerOptions.Spool).
-func (b *batchFiles) spool(k int, items []stream.Item) error {
+// It reports kept: the file is the only copy of the slice, so a large batch
+// is never held in memory as well.
+func (b *batchFiles) spool(k int, items []stream.Item) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.err != nil {
-		return b.err
+		return false, b.err
 	}
 	sf := b.open[k]
 	if sf == nil {
 		f, err := os.OpenFile(b.in(k), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			b.err = errs.New(errs.Runtime, "cannot create a batch file")
-			return b.err
+			return false, b.err
 		}
 		sf = &spoolFile{f: f, w: bufio.NewWriterSize(f, 256<<10)}
 		b.open[k] = sf
@@ -165,7 +167,7 @@ func (b *batchFiles) spool(k int, items []stream.Item) error {
 		sf.w.Write(appendCompact(sf.w.AvailableBuffer(), it.Bytes()))
 		sf.w.WriteByte('\n')
 	}
-	return nil
+	return true, nil
 }
 
 // seal finishes the input file of slice k.

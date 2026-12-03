@@ -197,16 +197,16 @@ func (io *IO) In(port string) stream.Reader {
 // SpoolSlot holds the function that receives the items of a batch-mode
 // node's slices while they accumulate (see IO.SetSpool).
 type SpoolSlot struct {
-	f atomic.Pointer[func(slice int, items []stream.Item) error]
+	f atomic.Pointer[func(slice int, items []stream.Item) (bool, error)]
 }
 
 // Call forwards to the registered function, if any. It has the signature of
 // stream.SlicerOptions.Spool.
-func (s *SpoolSlot) Call(slice int, items []stream.Item) error {
+func (s *SpoolSlot) Call(slice int, items []stream.Item) (kept bool, err error) {
 	if f := s.f.Load(); f != nil {
 		return (*f)(slice, items)
 	}
-	return nil
+	return false, nil
 }
 
 // SetSpool registers f to receive the items of every slice of the node's
@@ -214,7 +214,11 @@ func (s *SpoolSlot) Call(slice int, items []stream.Item) error {
 // by BatchIn's reader, also while the previous slice is still being
 // processed. An adapter that delivers slices as files uses it to write the
 // next file ahead of time. It must be called before the first Read.
-func (io *IO) SetSpool(f func(slice int, items []stream.Item) error) {
+//
+// When f returns kept == true it has stored the items and the runner does
+// not hold them in memory: the reader then returns stream.SpooledBatch
+// values, which carry the slice's item and byte counts but no items.
+func (io *IO) SetSpool(f func(slice int, items []stream.Item) (kept bool, err error)) {
 	if io.Spool == nil {
 		io.Spool = &SpoolSlot{}
 	}

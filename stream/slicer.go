@@ -45,7 +45,30 @@ type SlicerOptions struct {
 	// consumer write a slice to a file while the previous one is still being
 	// processed. It runs on the helper goroutine and must not call the Slicer.
 	// An error fails the stream.
-	Spool func(slice int, items []Item) error
+	//
+	// If it returns kept == true it has stored the items durably (in the
+	// slice's file) and the Slicer does not hold them in memory: Read then
+	// returns a SpooledBatch that only carries the slice's item and byte
+	// counts. A Spool must answer the same way for every call.
+	Spool func(slice int, items []Item) (kept bool, err error)
+}
+
+// SlicerStats describes the slices a Slicer has delivered so far.
+type SlicerStats struct {
+	// Slices is the number of slices delivered and Items the items in them.
+	Slices int
+	Items  int64
+	// Largest is the size of the largest slice.
+	Largest int
+	// Why the slices were delivered. Every slice counts once:
+	// MaxFlushes — it held maxItems items;
+	// EOFFlushes — it was the remainder at the end of the input;
+	// WaitFlushes — it was smaller than maxItems and maxWait had elapsed
+	// since its first item (with maxWait == 0 that is every slice that was
+	// neither full nor the remainder).
+	MaxFlushes, WaitFlushes, EOFFlushes int
+	// HighWater is the largest number of items the two slots held together.
+	HighWater int
 }
 
 // Slicer re-slices a stream for a pipe in batch mode (pipe/v0.1 section 5.7,
@@ -72,7 +95,9 @@ type SlicerOptions struct {
 // full and the consumer is still busy the helper stops reading upstream, so
 // backpressure reaches the producer and the Slicer never holds more than
 // 2 × maxItems items (one slice in flight, one accumulating); the unplaced
-// rest of the one transport batch the helper has in hand is extra. The helper
+// rest of the one transport batch the helper has in hand is extra. With a
+// Spool that keeps the items (file delivery) not even those are in memory:
+// the Slicer holds counts, and the slices are files. The helper
 // is bound to the context of the first Read; cancelling that context or
 // calling CloseRead stops it. A Slicer is for a single consumer: Read must
 // not be called concurrently.
@@ -81,16 +106,17 @@ type Slicer struct {
 	max     int
 	maxWait time.Duration
 	clock   Clock
-	spool   func(int, []Item) error
+	spool   func(int, []Item) (bool, error)
 
 	mu       sync.Mutex
-	acc      []Item    // the accumulating slice
-	accAt    time.Time // arrival of acc[0]
-	seq      int       // index of the accumulating slice
-	inFlight int       // size of the slice delivered by the last Read
-	final    error     // terminal upstream result (io.EOF or a failure)
-	high     int       // high-water mark of inFlight + len(acc)
-	largest  int
+	acc      []Item    // the accumulating slice (empty when its items are spooled)
+	accN     int       // number of items of the accumulating slice
+	accBytes int       // their payload bytes (spooled items only)
+	accAt    time.Time // arrival of the slice's first item
+	stats    SlicerStats
+	seq      int           // index of the accumulating slice
+	inFlight int           // size of the slice delivered by the last Read
+	final    error         // terminal upstream result (io.EOF or a failure)
 	changed  chan struct{} // helper → reader: the accumulating slice or final changed
 	room     chan struct{} // reader → helper: the accumulating slice was taken
 
@@ -128,7 +154,14 @@ func (s *Slicer) MaxWait() time.Duration { return s.maxWait }
 func (s *Slicer) LargestSlice() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.largest
+	return s.stats.Largest
+}
+
+// Stats returns the delivery statistics so far.
+func (s *Slicer) Stats() SlicerStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stats
 }
 
 // HighWater returns the largest number of items the two slots held together
@@ -136,14 +169,14 @@ func (s *Slicer) LargestSlice() int {
 func (s *Slicer) HighWater() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.high
+	return s.stats.HighWater
 }
 
 // Pending returns the size of the accumulating slice right now.
 func (s *Slicer) Pending() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.acc)
+	return s.accN
 }
 
 func signal(ch chan struct{}) {
@@ -174,24 +207,33 @@ func (s *Slicer) pump(ctx context.Context) {
 		items, at := b.items, s.clock.Now()
 		for len(items) > 0 {
 			s.mu.Lock()
-			if k := min(s.max-len(s.acc), len(items)); k > 0 {
+			if k := min(s.max-s.accN, len(items)); k > 0 {
+				kept := false
 				if s.spool != nil {
-					if err := s.spool(s.seq, items[:k:k]); err != nil {
+					var err error
+					if kept, err = s.spool(s.seq, items[:k:k]); err != nil {
 						s.mu.Unlock()
 						finish(err)
 						return
 					}
 				}
-				if len(s.acc) == 0 {
+				if s.accN == 0 {
 					s.accAt = at
+				}
+				if kept { // the items live in the slice's file: count them only
+					for _, it := range items[:k] {
+						s.accBytes += len(it.b)
+					}
+				} else {
 					if s.acc == nil {
 						s.acc = make([]Item, 0, min(s.max, 4096))
 					}
+					s.acc = append(s.acc, items[:k]...)
 				}
-				s.acc = append(s.acc, items[:k]...)
+				s.accN += k
 				items = items[k:]
-				if n := s.inFlight + len(s.acc); n > s.high {
-					s.high = n
+				if n := s.inFlight + s.accN; n > s.stats.HighWater {
+					s.stats.HighWater = n
 				}
 				s.mu.Unlock()
 				signal(s.changed)
@@ -237,27 +279,41 @@ func (s *Slicer) Read(ctx context.Context) (Batch, error) {
 		s.mu.Lock()
 		if s.final != nil && s.final != io.EOF {
 			err := s.final
-			s.acc = nil // an upstream failure discards the pending slice
+			s.acc, s.accN, s.accBytes = nil, 0, 0 // an upstream failure discards the pending slice
 			s.mu.Unlock()
 			return Batch{}, err
 		}
 		var wait time.Duration
-		if n := len(s.acc); n > 0 {
+		if n := s.accN; n > 0 {
 			ready := n >= s.max || s.final == io.EOF || s.maxWait == 0
 			if !ready {
 				wait = s.maxWait - s.clock.Now().Sub(s.accAt)
 				ready = wait <= 0
 			}
 			if ready {
-				out := s.acc
-				s.acc, s.inFlight = nil, n
+				var out Batch
+				if len(s.acc) == n {
+					out = NewBatch(s.acc)
+				} else {
+					out = SpooledBatch(n, s.accBytes)
+				}
+				s.acc, s.accN, s.accBytes, s.inFlight = nil, 0, 0, n
 				s.seq++
-				if n > s.largest {
-					s.largest = n
+				st := &s.stats
+				st.Slices++
+				st.Items += int64(n)
+				st.Largest = max(st.Largest, n)
+				switch {
+				case n >= s.max:
+					st.MaxFlushes++
+				case s.final == io.EOF:
+					st.EOFFlushes++
+				default:
+					st.WaitFlushes++
 				}
 				s.mu.Unlock()
 				signal(s.room)
-				return NewBatch(out), nil
+				return out, nil
 			}
 		} else if s.final == io.EOF {
 			s.mu.Unlock()
@@ -307,6 +363,6 @@ func (s *Slicer) CloseRead() {
 		<-done
 	}
 	s.mu.Lock()
-	s.acc = nil
+	s.acc, s.accN, s.accBytes = nil, 0, 0
 	s.mu.Unlock()
 }

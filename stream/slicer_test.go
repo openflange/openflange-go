@@ -468,13 +468,13 @@ func TestSlicerEOFDuringProcessing(t *testing.T) {
 func TestSlicerSpool(t *testing.T) {
 	var mu sync.Mutex
 	spooled := map[int][]string{}
-	s := stream.NewSlicer(stream.FromItems(nums(0, 25)...), 10, 0, stream.SlicerOptions{Spool: func(k int, items []stream.Item) error {
+	s := stream.NewSlicer(stream.FromItems(nums(0, 25)...), 10, 0, stream.SlicerOptions{Spool: func(k int, items []stream.Item) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, it := range items {
 			spooled[k] = append(spooled[k], string(it.Bytes()))
 		}
-		return nil
+		return false, nil
 	}})
 	defer s.CloseRead()
 	for k := 0; ; k++ {
@@ -490,7 +490,7 @@ func TestSlicerSpool(t *testing.T) {
 		}
 	}
 	boom := errors.New("disk full")
-	f := stream.NewSlicer(stream.FromItems(nums(0, 3)...), 10, 0, stream.SlicerOptions{Spool: func(int, []stream.Item) error { return boom }})
+	f := stream.NewSlicer(stream.FromItems(nums(0, 3)...), 10, 0, stream.SlicerOptions{Spool: func(int, []stream.Item) (bool, error) { return false, boom }})
 	defer f.CloseRead()
 	if _, err := f.Read(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("err %v", err)
@@ -561,5 +561,88 @@ func TestSlicerArgumentClamping(t *testing.T) {
 	b, err := s.Read(context.Background())
 	if err != nil || b.Len() != 1 {
 		t.Fatalf("%d items, %v", b.Len(), err)
+	}
+}
+
+// A Spool that keeps the items takes them out of memory: Read returns
+// batches that carry counts only, and the statistics still count items.
+func TestSlicerSpoolKeepsItems(t *testing.T) {
+	var mu sync.Mutex
+	files := map[int][]string{}
+	s := stream.NewSlicer(stream.FromItems(nums(100, 25)...), 10, 0, stream.SlicerOptions{Spool: func(k int, items []stream.Item) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, it := range items {
+			files[k] = append(files[k], string(it.Bytes()))
+		}
+		return true, nil
+	}})
+	defer s.CloseRead()
+	var sizes []int
+	total := 0
+	for k := 0; ; k++ {
+		b, err := s.Read(context.Background())
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		n := len(files[k])
+		mu.Unlock()
+		if !b.Spooled() || b.Len() != n || b.Bytes() != 3*n || len(b.Items()) != 0 {
+			t.Fatalf("slice %d: %v spooled=%v, file has %d items", k, b, b.Spooled(), n)
+		}
+		for range b.All() {
+			t.Fatal("a spooled batch has no items in memory")
+		}
+		sizes = append(sizes, b.Len())
+		total += b.Len()
+	}
+	if total != 25 || sizes[0] != 10 {
+		t.Fatalf("sizes %v", sizes)
+	}
+	st := s.Stats()
+	if st.Items != 25 || st.Slices != len(sizes) || st.Largest != 10 || st.MaxFlushes+st.WaitFlushes+st.EOFFlushes != st.Slices {
+		t.Fatalf("stats %+v for %v", st, sizes)
+	}
+}
+
+// Stats names why every slice was delivered: full, waited, or end of input.
+func TestSlicerStats(t *testing.T) {
+	clock := fakeclock.New()
+	p := stream.NewPipe(8)
+	s := stream.NewSlicer(p, 3, time.Second, stream.SlicerOptions{Clock: clock})
+	defer s.CloseRead()
+	ctx := context.Background()
+	write(t, p, nums(0, 3)...) // full
+	if r := mustGet(t, readAsync(ctx, s)); r.b.Len() != 3 {
+		t.Fatalf("full: %v", r.b)
+	}
+	write(t, p, nums(3, 2)...) // waited
+	ch := readAsync(ctx, s)
+	if !clock.AwaitTimers(1, 5*time.Second) {
+		t.Fatal("no timer")
+	}
+	clock.Advance(time.Second)
+	if r := mustGet(t, ch); r.b.Len() != 2 {
+		t.Fatalf("waited: %v", r.b)
+	}
+	write(t, p, nums(5, 1)...) // remainder
+	p.Close()
+	if r := mustGet(t, readAsync(ctx, s)); r.b.Len() != 1 {
+		t.Fatalf("remainder: %v", r.b)
+	}
+	if r := mustGet(t, readAsync(ctx, s)); r.err != io.EOF {
+		t.Fatalf("err %v", r.err)
+	}
+	got := s.Stats()
+	if got.HighWater < 3 || got.HighWater > 6 { // 3, or more when an item arrived while the previous slice was in flight
+		t.Fatalf("high water %d", got.HighWater)
+	}
+	got.HighWater = 0
+	if want := (stream.SlicerStats{Slices: 3, Items: 6, Largest: 3, MaxFlushes: 1, WaitFlushes: 1, EOFFlushes: 1}); got != want {
+		t.Fatalf("stats %+v, want %+v", got, want)
 	}
 }
