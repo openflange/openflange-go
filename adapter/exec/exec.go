@@ -6,10 +6,12 @@
 // The simple protocol is implemented here: one input on stdin, one output on
 // stdout, stderr as diagnostics, exit status as outcome, parameters in
 // OPENFLANGE_PARAM_* and in the 0600 JSON file named by OPENFLANGE_CONFIG.
-// Additional ports need a transport (authenticated loopback HTTP endpoints in
-// the baseline); that is pluggable through Adapter.Extra — see ExtraPorts.
-// Without a transport, a node with enabled additional ports is rejected
-// before execution with E_UNSUPPORTED.
+// Additional ports use a transport that is pluggable through Adapter.Extra
+// (see ExtraPorts); the default, Endpoints, is the baseline: authenticated
+// HTTP endpoints on 127.0.0.1 from which the executable GETs additional
+// inputs and to which it POSTs additional outputs. With Extra set to nil, a
+// node with enabled additional ports is rejected before execution with
+// E_UNSUPPORTED.
 //
 // A subprocess is NOT a sandbox. Declared permissions are checked against the
 // consumer's grants before the process starts (the planner refuses a node
@@ -62,8 +64,9 @@ type Adapter struct {
 	Environ func() []string
 }
 
-// New returns the adapter with defaults.
-func New() *Adapter { return &Adapter{} }
+// New returns the adapter with defaults: additional ports are served by the
+// authenticated loopback HTTP transport (NewEndpoints).
+func New() *Adapter { return &Adapter{Extra: NewEndpoints()} }
 
 // PortConfig is one port entry of the config file.
 type PortConfig struct {
@@ -143,7 +146,7 @@ func (a *Adapter) lookPath(file string) (string, error) {
 // PATH so that `openflange version --capabilities` is truthful.
 func (a *Adapter) Capabilities() []adapter.Capability {
 	caps := []adapter.Capability{{Adapter: "exec", Type: manifest.ImplExecutable, Location: adapter.Subprocess, Available: true,
-		Detail: "CLI protocol: stdin/stdout" + map[bool]string{true: " + extra port transport", false: " (single input, single output; extra ports not available)"}[a.Extra != nil]}}
+		Detail: "CLI protocol: stdin/stdout" + map[bool]string{true: " + additional ports over authenticated loopback HTTP", false: " (single input, single output; additional ports not available)"}[a.Extra != nil]}}
 	langs := make([]string, 0, len(manifest.ScriptInterpreters))
 	for l := range manifest.ScriptInterpreters {
 		langs = append(langs, l)

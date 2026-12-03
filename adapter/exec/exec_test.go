@@ -25,7 +25,12 @@ import (
 	"github.com/openflange/openflange-go/stream"
 )
 
-func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("HELPER_MODE"); mode != "" {
+		os.Exit(helperMain(mode)) // this test binary doubles as the multi-port executable
+	}
+	goleak.VerifyTestMain(m)
+}
 
 const tail = "---\n\nImplements the [OpenFlange](https://openflange.org/) specification.\n"
 
@@ -329,7 +334,7 @@ func TestCheckFailures(t *testing.T) {
 		{"missing relative command", exec.New(), front("p", `["./nope.sh"]`, ""), map[string]string{}, trusted, errs.Manifest, "nope.sh"},
 		{"command not executable", exec.New(), front("p", `["./data.txt"]`, ""), map[string]string{"data.txt": "x"}, trusted, errs.Unsupported, "not executable"},
 		{"subprocess not granted", exec.New(), front("p", `["./run.sh"]`, ""), map[string]string{"run.sh": "#!/bin/sh\ncat\n"}, pipeline.Options{}, errs.Permission, "subprocess"},
-		{"multi-port without transport", exec.New(),
+		{"multi-port without transport", &exec.Adapter{},
 			"id: multi\ninputs:\n  in: {}\n  lookup: {}\noutputs:\n  out: {}\n  rejected: {}\nimplementation: {type: executable, command: [\"./run.sh\"], stdin: in, stdout: out}\npermissions: {subprocess: true}\n",
 			map[string]string{"run.sh": "#!/bin/sh\ncat\n"}, trusted, errs.Unsupported, "lookup, rejected"},
 		{"command escaping the package", exec.New(), front("p", `["../outside.sh"]`, ""), map[string]string{}, trusted, errs.Path, ""},
