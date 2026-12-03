@@ -6,6 +6,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
 release may break the library API, the command line and the file formats.
 
+## [Unreleased]
+
+### Changed
+
+- A connected additional input that a subprocess pipe never fetches from
+  its loopback endpoint is still discarded (CLI specification 6.3), but
+  `openflange run` now warns and names the port. Before, a script that read
+  only standard input lost its other inputs without a word.
+
 ## [0.0.1] - 2026-12-03
 
 The first tagged release. **Experimental**: it implements draft v0.1
@@ -59,4 +68,5 @@ out, not for production.
   (`go install github.com/openflange/openflange-go/cmd/openflange@v0.0.1`)
   and `0.0.1` for development builds.
 
+[Unreleased]: https://github.com/openflange/openflange-go/compare/v0.0.1...HEAD
 [0.0.1]: https://github.com/openflange/openflange-go/releases/tag/v0.0.1
