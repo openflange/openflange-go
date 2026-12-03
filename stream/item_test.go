@@ -201,3 +201,34 @@ func TestBatch(t *testing.T) {
 	}
 	_ = b.String()
 }
+
+func TestElementsSplit(t *testing.T) {
+	for in, want := range map[string][]string{
+		`[]`:                             {},
+		` [ ] `:                          {},
+		`[1]`:                            {"1"},
+		`[1, "a,]b", {"x":[1,2]}, [3] ]`: {"1", `"a,]b"`, `{"x":[1,2]}`, "[3]"},
+		`[null,true , -1.5e3,"\"\\"]`:    {"null", "true", "-1.5e3", `"\"\\"`},
+		`[{"a":"}"},{"b":"{"}]`:          {`{"a":"}"}`, `{"b":"{"}`},
+	} {
+		for name, f := range map[string]func(Item) ([]Item, bool, error){"Elements": Item.Elements, "ValidElements": Item.ValidElements} {
+			got, ok, err := f(Raw([]byte(in)))
+			if err != nil || !ok || len(got) != len(want) {
+				t.Fatalf("%s(%s) = %v, %v, %v", name, in, got, ok, err)
+			}
+			for i := range want {
+				if got[i].String() != want[i] {
+					t.Errorf("%s(%s)[%d] = %s, want %s", name, in, i, got[i].String(), want[i])
+				}
+			}
+		}
+	}
+	if _, ok, err := Raw([]byte(`{"a":[1]}`)).Elements(); ok || err != nil {
+		t.Errorf("an object: ok %v, err %v", ok, err)
+	}
+	for _, in := range []string{`[1,]`, `[1 2]`, `[1`, `[,1]`, `[1]x`, `["a]`} {
+		if _, _, err := Raw([]byte(in)).Elements(); err == nil {
+			t.Errorf("Elements(%s): no error", in)
+		}
+	}
+}

@@ -305,23 +305,64 @@ func Array(items []Item) Item {
 }
 
 // Elements splits a JSON array item into raw elements; ok=false if the item
-// is not an array.
+// is not an array. The elements share the item's memory.
 func (it Item) Elements() (elems []Item, ok bool, err error) {
-	t := bytes.TrimLeft(it.b, " \t\r\n")
+	t := bytes.TrimSpace(it.b)
 	if len(t) == 0 || t[0] != '[' {
 		return nil, false, nil
 	}
-	var raws []json.RawMessage
-	dec := json.NewDecoder(bytes.NewReader(it.b))
-	dec.UseNumber()
-	if err := dec.Decode(&raws); err != nil {
-		return nil, false, errs.New(errs.Format, "invalid JSON array: %v", err)
+	if !json.Valid(t) {
+		return nil, false, errs.New(errs.Format, "invalid JSON array: %s", truncate(t, 80))
 	}
-	elems = make([]Item, len(raws))
-	for i, r := range raws {
-		elems[i] = Item{b: r}
+	return splitArray(t)
+}
+
+// ValidElements is Elements for an item that is known to be valid JSON (one
+// that ParseJSON or a codec produced): it does not validate again.
+func (it Item) ValidElements() (elems []Item, ok bool, err error) {
+	t := bytes.TrimSpace(it.b)
+	if len(t) == 0 || t[0] != '[' {
+		return nil, false, nil
 	}
-	return elems, true, nil
+	return splitArray(t)
+}
+
+// splitArray splits the valid JSON array t at its top-level commas.
+func splitArray(t []byte) ([]Item, bool, error) {
+	bad := func() ([]Item, bool, error) {
+		return nil, false, errs.New(errs.Format, "invalid JSON array: %s", truncate(t, 80))
+	}
+	i := skipSpace(t, 1)
+	if i < len(t) && t[i] == ']' {
+		return []Item{}, true, nil
+	}
+	elems := make([]Item, 0, 1+bytes.Count(t, []byte("},")))
+	for {
+		end := skipValue(t, i)
+		if end < 0 {
+			return bad()
+		}
+		elems = append(elems, Item{b: t[i:end:end]})
+		i = skipSpace(t, end)
+		if i >= len(t) {
+			return bad()
+		}
+		switch t[i] {
+		case ',':
+			i = skipSpace(t, i+1)
+		case ']':
+			return elems, true, nil
+		default:
+			return bad()
+		}
+	}
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
 }
 
 // Batch is an immutable, ordered group of items: the transport unit between

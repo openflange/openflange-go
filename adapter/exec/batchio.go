@@ -405,7 +405,7 @@ func (t *batchTransport) drain(ctx context.Context, r io.Reader, out stream.Writ
 }
 
 func (t *batchTransport) lineAnswer(ctx context.Context, line stream.Item, out stream.Writer) (int, error) {
-	elems, ok, err := line.Elements()
+	elems, ok, err := line.ValidElements() // the line reader has validated it
 	if err != nil {
 		return 0, errs.New(errs.Format, "output line %d: %s", t.answers, errs.As(err, errs.Format).Message)
 	}

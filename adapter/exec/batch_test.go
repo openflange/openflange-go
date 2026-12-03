@@ -31,6 +31,38 @@ import (
 func batchHelper(mode string) int {
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
 	out := bufio.NewWriter(os.Stdout)
+	switch mode {
+	case "batch-echo": // the cheapest possible batch pipe: every array line comes straight back
+		for {
+			line, err := in.ReadBytes('\n')
+			if len(line) > 0 {
+				out.Write(line)
+				out.Flush()
+			}
+			if err != nil {
+				return 0
+			}
+		}
+	case "batch-copy": // file delivery: the output file is a copy of the input file
+		for {
+			line, err := in.ReadBytes('\n')
+			if len(line) > 0 {
+				var req struct{ Input, Output string }
+				if json.Unmarshal(line, &req) != nil {
+					return 3
+				}
+				data, rerr := os.ReadFile(req.Input)
+				if rerr != nil || os.WriteFile(req.Output, data, 0o600) != nil {
+					return 4
+				}
+				out.WriteString("{\"ok\":true}\n")
+				out.Flush()
+			}
+			if err != nil {
+				return 0
+			}
+		}
+	}
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(line) > 0 {
@@ -781,6 +813,67 @@ rl.on('line', (line) => {
 				t.Errorf("batch statistics: %+v", b)
 			}
 			empty()
+		})
+	}
+}
+
+// BenchmarkBatchRunnerOverhead measures the runner's own cost of batch
+// delivery: the process on the other side does nothing but echo (lines) or
+// copy a file (file), so encoding array lines, splitting the answers and
+// spooling and reading batch files are what is timed.
+//
+//	go test ./adapter/exec -run '^$' -bench BatchRunnerOverhead -benchtime 3x
+func BenchmarkBatchRunnerOverhead(b *testing.B) {
+	const n = 200_000
+	items := make([]stream.Item, n)
+	for i := range items {
+		items[i] = stream.Raw([]byte(fmt.Sprintf(`{"id":%d,"name":" Grace Hopper ","qty":%d,"unitCents":%d}`, i, i%20+1, 100+i%9000)))
+	}
+	var batches []stream.Batch
+	for i := 0; i < n; i += stream.MaxBatchItems {
+		batches = append(batches, stream.NewBatch(items[i:min(i+stream.MaxBatchItems, n):min(i+stream.MaxBatchItems, n)]))
+	}
+	self, _ := os.Executable()
+	for _, c := range []struct {
+		name, mode, delivery string
+		maxItems             int
+	}{
+		{"lines-100", "batch-echo", "lines", 100},
+		{"lines-1000", "batch-echo", "lines", 1000},
+		{"lines-10000", "batch-echo", "lines", 10000},
+		{"file-1000", "batch-copy", "file", 1000},
+		{"file-10000", "batch-copy", "file", 10000},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			tmp := b.TempDir()
+			b.Setenv("TMPDIR", tmp)
+			dir := b.TempDir()
+			front := fmt.Sprintf("id: echo\ncardinality: one-to-one\nbatch: {maxItems: %d, maxWaitMs: 1000, delivery: %s}\ninputs:\n  in: {}\noutputs:\n  out: {}\n"+
+				"implementation: {type: executable, env: {HELPER_MODE: %s}, command: [%q]}\npermissions: {subprocess: true}\n", c.maxItems, c.delivery, c.mode, self)
+			if err := os.WriteFile(filepath.Join(dir, "OPENFLANGE.md"), []byte("---\nspec: openflange.org/pipe/v0.1\nversion: 0.1.0\n"+front+tail), 0o644); err != nil {
+				b.Fatal(err)
+			}
+			reg := adapter.NewRegistry()
+			reg.Register(exec.New())
+			plan, err := pipeline.Compile(context.Background(), dir, pipeline.Options{Registry: reg, Trusted: true})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(n) * int64(items[0].Len()))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got := 0
+				sink := stream.WriterFunc(func(ctx context.Context, bt stream.Batch) error { got += bt.Len(); return nil })
+				if _, err := runner.Run(context.Background(), plan, runner.Options{Inputs: map[string]stream.Reader{"in": stream.FromBatches(batches...)},
+					Outputs: map[string]stream.Writer{"out": sink}}); err != nil {
+					b.Fatal(err)
+				}
+				if got != n {
+					b.Fatalf("%d of %d items", got, n)
+				}
+			}
+			b.ReportMetric(float64(n)*float64(b.N)/b.Elapsed().Seconds(), "records/s")
 		})
 	}
 }
