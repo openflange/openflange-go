@@ -27,7 +27,7 @@ func printOverview(u *ui, w io.Writer) {
   search      Search the registry index
   resolve     Resolve references and write openflange.lock.yaml
   update      Re-resolve all references, or one
-  serve       Serve over the HTTP Pipe Protocol (not yet implemented)
+  serve       Serve pipes over the HTTP Pipe Protocol (curl-friendly)
   version     Print the version; --capabilities lists what this runner supports
   completion  Print a shell completion script (bash, zsh, fish)
   help        Show help for a command

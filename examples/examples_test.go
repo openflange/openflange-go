@@ -19,13 +19,13 @@ package examples_test
 
 import (
 	"bufio"
+	"encoding/json"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -157,31 +157,24 @@ func prepare(t *testing.T) *env {
 		e.missing["node_modules"] = "examples/npm-wrapper is not installed (run: cd examples/npm-wrapper && npm ci --ignore-scripts)"
 	}
 
-	// Runner capabilities, from the ADAPTERS table of `openflange version --capabilities`.
-	caps, _ := exec.Command(e.openflange, "version", "--capabilities").Output()
-	if !strings.Contains(string(caps), "additional ports over") {
+	// Runner capabilities, from the feature flags of `openflange version --capabilities --json`.
+	var caps struct {
+		Capabilities struct {
+			Features map[string]bool `json:"features"`
+		} `json:"capabilities"`
+	}
+	if out, err := exec.Command(e.openflange, "version", "--capabilities", "--json").Output(); err == nil {
+		_ = json.Unmarshal(out, &caps)
+	}
+	if !caps.Capabilities.Features["multi-port"] {
 		e.missing["multi-port"] = "this openflange has no multi-port executable support (see: openflange version --capabilities)"
 	}
-	if !hasHTTPAdapter(string(caps)) {
+	if !caps.Capabilities.Features["http-client"] {
 		e.missing["http-client"] = "this openflange has no HTTP client adapter (see: openflange version --capabilities)"
 	}
 
 	e.startServer(t)
 	return e
-}
-
-var (
-	httpAdapter = regexp.MustCompile(`(^|\s)(http|remote-http)(\s|$)`)
-	available   = regexp.MustCompile(`\savailable(\s|$)`)
-)
-
-func hasHTTPAdapter(caps string) bool {
-	for _, line := range strings.Split(caps, "\n") {
-		if httpAdapter.MatchString(line) && available.MatchString(line) {
-			return true
-		}
-	}
-	return false
 }
 
 // startServer runs examples/python-http-enrich/server.py for the duration of

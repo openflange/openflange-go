@@ -193,10 +193,6 @@ func TestUsageErrors(t *testing.T) {
 	if r.code != 2 || r.stdout != "" {
 		t.Errorf("missing target: %+v", r)
 	}
-	r = cli(t, "", "serve", "./examples/email")
-	if r.code != 2 || !strings.Contains(r.stderr, "not yet implemented") {
-		t.Errorf("serve stub: %+v", r)
-	}
 	r = cli(t, "")
 	if r.code != 2 || !strings.Contains(r.stderr, "USAGE") {
 		t.Errorf("no arguments: %+v", r)

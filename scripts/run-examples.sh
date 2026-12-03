@@ -73,11 +73,12 @@ else
   need go "go is not on PATH (needed to build examples/go-multiport-validate)"
 fi
 
-# Runner capabilities, from the ADAPTERS table of `openflange version --capabilities`.
-if ! printf '%s\n' "$caps" | grep -q 'additional ports over'; then
+# Runner capabilities, from the FEATURES list of `openflange version --capabilities`.
+has_feature() { printf '%s\n' "$caps" | grep -Eq "^[[:space:]]+$1[[:space:]]+yes[[:space:]]*$"; }
+if ! has_feature multi-port; then
   need multi-port "this openflange has no multi-port executable support (see: openflange version --capabilities)"
 fi
-if ! printf '%s\n' "$caps" | grep -E '(^|[[:space:]])(http|remote-http)([[:space:]]|$)' | grep -Eq '[[:space:]]available([[:space:]]|$)'; then
+if ! has_feature http-client; then
   need http-client "this openflange has no HTTP client adapter (see: openflange version --capabilities)"
 fi
 
