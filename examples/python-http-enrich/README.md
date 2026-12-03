@@ -98,7 +98,9 @@ python3 examples/python-http-enrich/server.py & sleep 1; printf '%s\n' '{"id":1,
 ```
 
 The run report (`--report`) records where the node ran and which revision
-answered: `"server":"127.0.0.1:8765","revision":"eefd7d08dcfa","version":"0.1.0"`.
+answered, for example
+`"server":"127.0.0.1:8765","revision":"eefd7d08dcfa","version":"0.1.0"` (the
+revision is a hash of `server.py`, so it changes whenever the server's code does).
 
 Without the grants the runner refuses before any connection is made:
 

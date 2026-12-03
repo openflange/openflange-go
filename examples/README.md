@@ -72,7 +72,7 @@ Protocol exposes the same ports as URLs: open a session, `POST` the input
 
 - *Calling* a remote pipe from a pipeline works today — see
   [`python-http-enrich`](python-http-enrich), where the remote end is a
-  40-line-per-endpoint Python server and the curl exchange is spelled out.
+  small standard-library Python server and the curl exchange is spelled out.
 - *Serving* `lowercase` itself with `openflange serve ./examples/email/pipes/lowercase`
   is **not available in this build**: `openflange help serve` says
   "not yet implemented". When it is, the exchange is the one shown in

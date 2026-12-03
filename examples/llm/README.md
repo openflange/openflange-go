@@ -155,9 +155,11 @@ Both have exactly the contract of `llm-summarise`; only the permissions differ.
 
 ## Test
 
+One of the test files needs `Rscript` (the R variant of the routing pipeline).
+
 ```sh
 openflange test ./examples/llm
 ```
 ```
-ok 34 tests passed in 11 files
+ok 36 tests passed in 13 files
 ```
