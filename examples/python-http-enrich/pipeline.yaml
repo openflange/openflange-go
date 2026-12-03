@@ -1,0 +1,20 @@
+# A remote pipe is a node like any other: the grants say where the data goes.
+#
+#   records ─▶ enrich (HTTP, 127.0.0.1:8765) ─▶ known (local filter) ─▶ enriched
+spec: openflange.org/pipeline/v0.1
+nodes:
+  enrich:
+    pipe: ./enrich-email
+    inputs:
+      records: {from: inputs.records}
+    grants:
+      network: ["127.0.0.1:8765"]
+      remoteData: ["127.0.0.1"]
+  known:
+    pipe: std:filter
+    inputs:
+      in: {from: enrich.outputs.enriched}
+    parameters:
+      expr: 'item["domain"] != None'
+outputs:
+  enriched: {from: known.outputs.out}

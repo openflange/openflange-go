@@ -1,0 +1,27 @@
+# requires: python3, http-client, server
+# These tests need server.py listening on 127.0.0.1:8765 and a runner with the
+# HTTP client adapter. scripts/run-examples.sh and examples_test.go start the
+# server; they skip this file, visibly, when the adapter is missing.
+spec: openflange.org/test/v0.1
+pipe: ../pipeline.yaml
+tests:
+  - name: records are enriched remotely, then filtered locally
+    inputs:
+      records:
+        values:
+          - {id: 1, email: "Alice@Example.COM"}
+          - {id: 2, email: "not-an-address"}
+          - {id: 3, email: "bob@example.org"}
+    expect:
+      outputs:
+        enriched:
+          values:
+            - {id: 1, email: "Alice@Example.COM", domain: example.com}
+            - {id: 3, email: "bob@example.org", domain: example.org}
+
+  - name: empty stream
+    inputs:
+      records: {values: []}
+    expect:
+      outputs:
+        enriched: {count: 0}

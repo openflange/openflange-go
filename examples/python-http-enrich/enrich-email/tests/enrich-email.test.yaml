@@ -1,0 +1,32 @@
+# requires: python3, http-client, server
+spec: openflange.org/test/v0.1
+tests:
+  - name: one enriched record per record, in order
+    grants:
+      network: ["127.0.0.1:8765"]
+      remoteData: ["127.0.0.1"]
+    inputs:
+      records: {values: [{id: 1, email: "Alice@Example.COM"}, {id: 2, email: "not-an-address"}, {id: 3}]}
+    expect:
+      outputs:
+        enriched:
+          values:
+            - {id: 1, email: "Alice@Example.COM", domain: example.com}
+            - {id: 2, email: "not-an-address", domain: null}
+            - {id: 3, domain: null}
+
+  - name: a record that is not an object fails the session
+    grants:
+      network: ["127.0.0.1:8765"]
+      remoteData: ["127.0.0.1"]
+    inputs:
+      records: {values: ["just a string"]}
+    expect:
+      status: failed
+
+  - name: without the network and remoteData grants the remote pipe is refused
+    inputs:
+      records: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}
