@@ -164,7 +164,7 @@ func tables(res *Results) string {
 	b.WriteString("### Every cell\n\n")
 	b.WriteString("`n` is the number of records of the run (the first `n` of the dataset); min–max are the slowest and fastest of the runs; " +
 		"“avg batch” is the mean batch size the run report recorded; RSS is the peak resident set size of the runner and of the largest process it started; " +
-		"load is the machine's 1-minute load average before and after the cell (†: above the limit).\n\n")
+		"load is the machine's 1-minute load average before and after the cell (†: above the limit); ‡: the batches were on average smaller than 90 % of `maxItems`, so the cell does not measure its label.\n\n")
 	b.WriteString("| Scenario | Runtime | Mode | maxItems | n | median records/s | min – max | median wall s | avg batch | runner RSS MiB | child RSS MiB | load |\n")
 	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 	for i := range res.Cells {
@@ -194,10 +194,14 @@ func tables(res *Results) string {
 }
 
 func dagger(c *Cell) string {
+	m := ""
 	if c.Noisy {
-		return " †"
+		m += " †"
 	}
-	return ""
+	if c.BatchShortfall {
+		m += " ‡"
+	}
+	return m
 }
 
 func countNoisy(res *Results) (n int) {

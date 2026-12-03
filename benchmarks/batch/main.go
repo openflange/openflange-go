@@ -146,6 +146,10 @@ type Cell struct {
 	AvgBatchItems *float64 `json:"avgBatchItems"`
 	OutputSHA256  string   `json:"outputSha256"`
 	Verified      bool     `json:"verified"`
+	// BatchShortfall says that the batches the run report recorded were on
+	// average smaller than 90 % of maxItems (maxWaitMs flushed them early,
+	// or n is too small): the cell then does not measure its label.
+	BatchShortfall bool `json:"batchShortfall,omitempty"`
 }
 
 func (c *Cell) key() string {
@@ -183,6 +187,9 @@ func cells() []Cell {
 }
 
 var needs = map[string]string{"r": "Rscript", "python": "python3", "node": "node", "duckdb": "duckdb"}
+
+// minBatches is the least number of full batches in a calibrated run.
+const minBatches = 5
 
 // ladder is the set of dataset sizes a cell may be measured with.
 var ladder = []int{1_000, 2_000, 3_000, 5_000, 7_500, 10_000, 15_000, 20_000, 30_000, 50_000, 75_000, 100_000, 150_000, 200_000, 300_000, 500_000, 750_000, 1_000_000}
@@ -332,7 +339,18 @@ func (b *bench) measure(c *Cell) error {
 		c.Noisy = b.lim.MaxLoad > 0 && math.Max(c.LoadAverageBefore, c.LoadAverageAfter) > b.lim.MaxLoad
 		c.CellSeconds = round(time.Since(started).Seconds(), 1)
 	}()
+	// The dataset holds at least minBatches full batches: a run of one
+	// batch measures start-up, not the batch size it is labelled with.
 	n := ladder[0]
+	if c.MaxItems != nil {
+		for _, l := range ladder {
+			if l >= minBatches**c.MaxItems {
+				n = l
+				break
+			}
+		}
+		n = min(max(n, ladder[0]), b.maxN)
+	}
 	if b.fixedN > 0 {
 		n = b.fixedN
 	} else {
@@ -340,6 +358,16 @@ func (b *bench) measure(c *Cell) error {
 			info, err := b.once(c, n)
 			if err != nil {
 				return err
+			}
+			if info.WallSeconds >= b.minSeconds && n < b.maxN {
+				// long enough — or the machine stalled this one run (at the
+				// lowest priority that happens): look twice before settling
+				// on a dataset that may be far too small
+				again, err := b.once(c, n)
+				if err != nil {
+					return err
+				}
+				info.WallSeconds = math.Min(info.WallSeconds, again.WallSeconds)
 			}
 			if info.WallSeconds >= b.minSeconds || n >= b.maxN {
 				break
@@ -376,6 +404,9 @@ func (b *bench) measure(c *Cell) error {
 		c.Batches, c.AvgBatchItems, c.OutputSHA256 = info.batches, info.avg, info.sha
 	}
 	c.Verified = true
+	if c.MaxItems != nil && c.AvgBatchItems != nil && *c.AvgBatchItems < 0.9*float64(min(*c.MaxItems, n)) {
+		c.BatchShortfall = true
+	}
 	c.MedianRecordsPerSec, c.MedianWallSeconds = median(rates), median(walls)
 	sort.Float64s(rates)
 	c.Min, c.Max = rates[0], rates[len(rates)-1]
@@ -587,6 +618,43 @@ func mainErr(o options) error {
 			Verification: "the SHA-256 of every run's output file equals that of the reference implementation's output for the same n (benchmarks/batch/data.go), byte for byte",
 			RSS:          "peak resident set size (VmHWM in /proc/<pid>/status, sampled every 5 ms) of the runner process and of the largest process it started"}}
 	started := time.Now()
+	// save writes what has been measured so far, so that an interrupted or
+	// stopped run keeps its cells; with -update it merges them into the
+	// published results.
+	save := func() error {
+		doc, path := res, out
+		if o.update {
+			raw, err := os.ReadFile(published)
+			if err != nil {
+				return err
+			}
+			var old Results
+			if err := json.Unmarshal(raw, &old); err != nil {
+				return err
+			}
+			for _, c := range res.Cells {
+				found := false
+				for i := range old.Cells {
+					if old.Cells[i].key() == c.key() {
+						old.Cells[i], found = c, true
+					}
+				}
+				if !found {
+					return fmt.Errorf("%s is not in %s", c.key(), published)
+				}
+			}
+			doc, path = &old, published // environment and date stay those of the full run
+		} else {
+			res.Environment.LoadAverageEnd = loadAverage()
+			res.Environment.DurationSeconds = round(time.Since(started).Seconds(), 0)
+		}
+		raw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, append(raw, '\n'), 0o644)
+	}
+	var busy error
 	for _, c := range cells() {
 		if filter != nil && !filter.MatchString(c.key()) {
 			continue
@@ -602,15 +670,35 @@ func mainErr(o options) error {
 				continue
 			}
 		}
-		// every cell starts on a quiet machine, or says that it did not
-		if err := o.lim.waitForQuiet(); err != nil {
-			return err
+		// every cell starts on a quiet machine; when the machine does not
+		// become quiet, this and every later cell is recorded as not
+		// measured — the load gate is never overridden
+		if busy == nil {
+			busy = o.lim.waitForQuiet()
+		}
+		if busy != nil {
+			if o.update {
+				continue // keep what results.json has for this cell
+			}
+			skip(fmt.Sprintf("the machine was busy (1-minute load average %.1f, limit %.0f, waited %s)", loadAverage(), o.lim.MaxLoad, o.lim.LoadWait))
+			res.Cells = append(res.Cells, c)
+			continue
 		}
 		err := b.measure(&c)
 		if cerr := b.clean(); cerr != nil {
 			return cerr
 		}
 		var lim *errLimit
+		if errors.As(err, &lim) {
+			// stopped by a limit: once more, from scratch, before giving the cell up
+			fmt.Fprintf(os.Stderr, "%-36s %s; trying once more\n", c.key(), lim.msg)
+			time.Sleep(5 * time.Second)
+			c.Runs, c.N = nil, 0
+			err = b.measure(&c)
+			if cerr := b.clean(); cerr != nil {
+				return cerr
+			}
+		}
 		switch {
 		case errors.As(err, &lim):
 			skip(lim.msg)
@@ -624,44 +712,20 @@ func mainErr(o options) error {
 			c.MeasuredAgain = time.Now().UTC().Format(time.RFC3339)
 		}
 		res.Cells = append(res.Cells, c)
-	}
-	if o.update {
-		raw, err := os.ReadFile(published)
-		if err != nil {
+		if err := save(); err != nil {
 			return err
 		}
-		var old Results
-		if err := json.Unmarshal(raw, &old); err != nil {
-			return err
-		}
-		for _, c := range res.Cells {
-			found := false
-			for i := range old.Cells {
-				if old.Cells[i].key() == c.key() {
-					old.Cells[i], found = c, true
-				}
-			}
-			if !found {
-				return fmt.Errorf("%s is not in %s", c.key(), published)
-			}
-		}
-		res, out = &old, published // environment and date stay those of the full run
-	} else {
-		res.Environment.LoadAverageEnd = loadAverage()
-		res.Environment.DurationSeconds = round(time.Since(started).Seconds(), 0)
 	}
-	raw, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(out, append(raw, '\n'), 0o644); err != nil {
+	if err := save(); err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "wrote", out)
-	if out == published {
-		return renderAll(dir, published)
+	if out == published || o.update {
+		if err := renderAll(dir, published); err != nil {
+			return err
+		}
 	}
-	return nil
+	return busy
 }
 
 func filesystem(path string) string {
