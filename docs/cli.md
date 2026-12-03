@@ -244,7 +244,9 @@ reference is accepted, and manifests with `implementation.type: http`.
 - A `script` pipe in `r`, `python` or `node` with several ports reads its
   **first-declared input** on standard input and writes its **first-declared
   output** to standard output (pipe specification 8.3); the other enabled
-  ports use the loopback endpoints. `stdin:` / `stdout:` are keys of
+  ports use the loopback endpoints. `openflange inspect` prints the binding,
+  and a connected input that the program never fetches from its endpoint is
+  discarded with a warning that names it (CLI specification 6.3). `stdin:` / `stdout:` are keys of
   `executable` implementations only; on a script they are `E_MANIFEST`
   with a hint. (An `executable` with several ports and no `stdin`/`stdout`
   binds nothing to that stream.)

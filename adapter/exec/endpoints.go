@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -266,6 +267,20 @@ func (s *epSession) Finish(ctx context.Context, procErr error) error {
 	s.waitHandlers() // a cancelled ctx closes the server, which ends every handler
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	// A connected input the program never fetched is discarded (cli/v0.1
+	// 6.3, rule 3) — legal, but never silently: a script that reads only
+	// standard input does not see its other inputs.
+	var unread []string
+	for _, p := range s.ports {
+		if p.input && !p.attached.Load() && s.io.Connected(p.name) {
+			unread = append(unread, p.name)
+		}
+	}
+	sort.Strings(unread)
+	for _, name := range unread {
+		s.io.Logf("warn", "input %q of %s is connected but the program never read it from its endpoint (GET inputs.%s.url in OPENFLANGE_CONFIG); its stream was discarded. Only the first-declared input of a script, or the `stdin` port of an executable, arrives on standard input",
+			name, s.n.Manifest.ID, name)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
