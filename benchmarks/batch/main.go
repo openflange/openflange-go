@@ -107,6 +107,8 @@ type Run struct {
 	RecordsPerSec    float64  `json:"recordsPerSec"`
 	RunnerPeakRssMiB float64  `json:"runnerPeakRssMiB"`
 	ChildPeakRssMiB  *float64 `json:"childPeakRssMiB"`
+	// LoadAverage is the machine's 1-minute load average just before the run.
+	LoadAverage float64 `json:"loadAverage"`
 }
 
 // Cell is one measured configuration.
@@ -329,16 +331,10 @@ func (b *bench) once(c *Cell, n int) (runInfo, error) {
 	return info, nil
 }
 
-// measure calibrates the dataset size of a cell so that one run takes about
-// minSeconds (where the largest dataset allows), then times it.
-func (b *bench) measure(c *Cell) error {
-	started := time.Now()
-	c.LoadAverageBefore = loadAverage()
-	defer func() {
-		c.LoadAverageAfter = loadAverage()
-		c.Noisy = b.lim.MaxLoad > 0 && math.Max(c.LoadAverageBefore, c.LoadAverageAfter) > b.lim.MaxLoad
-		c.CellSeconds = round(time.Since(started).Seconds(), 1)
-	}()
+// calibrate chooses the dataset size of a cell so that one run takes about
+// minSeconds (where the largest dataset allows). Every calibration run is
+// verified against the reference output like a timed run.
+func (b *bench) calibrate(c *Cell) error {
 	// The dataset holds at least minBatches full batches: a run of one
 	// batch measures start-up, not the batch size it is labelled with.
 	n := ladder[0]
@@ -352,59 +348,80 @@ func (b *bench) measure(c *Cell) error {
 		n = min(max(n, ladder[0]), b.maxN)
 	}
 	if b.fixedN > 0 {
-		n = b.fixedN
-	} else {
-		for {
-			info, err := b.once(c, n)
-			if err != nil {
-				return err
-			}
-			if info.WallSeconds >= b.minSeconds && n < b.maxN {
-				// long enough — or the machine stalled this one run (at the
-				// lowest priority that happens): look twice before settling
-				// on a dataset that may be far too small
-				again, err := b.once(c, n)
-				if err != nil {
-					return err
-				}
-				info.WallSeconds = math.Min(info.WallSeconds, again.WallSeconds)
-			}
-			if info.WallSeconds >= b.minSeconds || n >= b.maxN {
-				break
-			}
-			// the smallest size that should take minSeconds, with a quarter to spare
-			want := float64(n) * b.minSeconds * 1.25 / math.Max(info.WallSeconds, 0.02)
-			next := b.maxN
-			for _, l := range ladder {
-				if l > n && float64(l) >= want && l <= b.maxN {
-					next = l
-					break
-				}
-			}
-			if next <= n {
-				break
-			}
-			n = next
-		}
+		c.N = b.fixedN
+		_, err := b.once(c, c.N) // verified once before timing
+		return err
 	}
-	c.N = n
-	var rates, walls []float64
-	for i := 0; i < b.runs; i++ {
+	for {
 		info, err := b.once(c, n)
 		if err != nil {
 			return err
 		}
-		c.Runs = append(c.Runs, info.Run)
-		rates = append(rates, info.RecordsPerSec)
-		walls = append(walls, info.WallSeconds)
-		c.RunnerPeakRssMiB = math.Max(c.RunnerPeakRssMiB, info.RunnerPeakRssMiB)
-		if info.ChildPeakRssMiB != nil && (c.ChildPeakRssMiB == nil || *info.ChildPeakRssMiB > *c.ChildPeakRssMiB) {
-			c.ChildPeakRssMiB = info.ChildPeakRssMiB
+		if info.WallSeconds >= b.minSeconds && n < b.maxN {
+			// long enough — or the machine stalled this one run (at the
+			// lowest priority that happens): look twice before settling
+			// on a dataset that may be far too small
+			again, err := b.once(c, n)
+			if err != nil {
+				return err
+			}
+			info.WallSeconds = math.Min(info.WallSeconds, again.WallSeconds)
 		}
-		c.Batches, c.AvgBatchItems, c.OutputSHA256 = info.batches, info.avg, info.sha
+		if info.WallSeconds >= b.minSeconds || n >= b.maxN {
+			break
+		}
+		// the smallest size that should take minSeconds, with a quarter to spare
+		want := float64(n) * b.minSeconds * 1.25 / math.Max(info.WallSeconds, 0.02)
+		next := b.maxN
+		for _, l := range ladder {
+			if l > n && float64(l) >= want && l <= b.maxN {
+				next = l
+				break
+			}
+		}
+		if next <= n {
+			break
+		}
+		n = next
+	}
+	c.N = n
+	return nil
+}
+
+// timed runs a calibrated cell once more and records the run with the load
+// average before it.
+func (b *bench) timed(c *Cell) error {
+	load := loadAverage()
+	if len(c.Runs) == 0 {
+		c.LoadAverageBefore = load
+	}
+	info, err := b.once(c, c.N)
+	if err != nil {
+		return err
+	}
+	info.Run.LoadAverage = load
+	c.Runs = append(c.Runs, info.Run)
+	c.LoadAverageAfter = loadAverage()
+	if b.lim.MaxLoad > 0 && math.Max(load, c.LoadAverageAfter) > b.lim.MaxLoad {
+		c.Noisy = true
+	}
+	c.RunnerPeakRssMiB = math.Max(c.RunnerPeakRssMiB, info.RunnerPeakRssMiB)
+	if info.ChildPeakRssMiB != nil && (c.ChildPeakRssMiB == nil || *info.ChildPeakRssMiB > *c.ChildPeakRssMiB) {
+		c.ChildPeakRssMiB = info.ChildPeakRssMiB
+	}
+	c.Batches, c.AvgBatchItems, c.OutputSHA256 = info.batches, info.avg, info.sha
+	return nil
+}
+
+// finish computes a cell's summary from its timed runs.
+func (c *Cell) finish() {
+	var rates, walls []float64
+	for _, r := range c.Runs {
+		rates = append(rates, r.RecordsPerSec)
+		walls = append(walls, r.WallSeconds)
 	}
 	c.Verified = true
-	if c.MaxItems != nil && c.AvgBatchItems != nil && *c.AvgBatchItems < 0.9*float64(min(*c.MaxItems, n)) {
+	if c.MaxItems != nil && c.AvgBatchItems != nil && *c.AvgBatchItems < 0.9*float64(min(*c.MaxItems, c.N)) {
 		c.BatchShortfall = true
 	}
 	c.MedianRecordsPerSec, c.MedianWallSeconds = median(rates), median(walls)
@@ -414,7 +431,25 @@ func (b *bench) measure(c *Cell) error {
 	if c.ChildPeakRssMiB != nil {
 		c.PeakRssMiB = math.Max(c.PeakRssMiB, *c.ChildPeakRssMiB)
 	}
-	return nil
+}
+
+// responsive pauses while the machine is too slow to answer: when starting
+// `uptime` takes longer than a second, everything on it is starved, and the
+// benchmark waits (up to 5 minutes) instead of adding to it. It returns the
+// seconds paused.
+func responsive() float64 {
+	paused := 0.0
+	for i := 0; i < 10; i++ {
+		start := time.Now()
+		_ = exec.Command("uptime").Run()
+		if time.Since(start) < time.Second {
+			return paused
+		}
+		fmt.Fprintf(os.Stderr, "the machine is slow to answer (uptime took %s): pausing 30 s\n", time.Since(start).Round(time.Millisecond))
+		time.Sleep(30 * time.Second)
+		paused += 30
+	}
+	return paused
 }
 
 func median(xs []float64) float64 {
@@ -614,7 +649,7 @@ func mainErr(o options) error {
 			Transformation: "name: trimmed and upper-cased; nameLength: its length; total: qty × unitCents; tier: A from 500,000, B from 50,000, otherwise C",
 			MaxRecords:     maxRecords, BytesPerRecord: int(size / 10_000)},
 		Method: Method{RunsPerCell: o.runs, MinSecondsTarget: o.minSeconds,
-			Timing:       "wall-clock time of one `openflange run <pipe> --input records=<file> --output records=<file>` process from start to exit: runner start, interpreter start, reading, the pipe, writing; recordsPerSec = n / wallSeconds",
+			Timing:       "wall-clock time of one `openflange run <pipe> --input records=<file> --output records=<file>` process from start to exit: runner start, interpreter start, reading, the pipe, writing; recordsPerSec = n / wallSeconds. Cells are grouped by scenario and runtime; within a group every cell is calibrated first, then the timed runs go round-robin (run 1 of every cell, then run 2, …) so that background load falls on all batch sizes alike. runs[].loadAverage is the 1-minute load average just before each run",
 			Verification: "the SHA-256 of every run's output file equals that of the reference implementation's output for the same n (benchmarks/batch/data.go), byte for byte",
 			RSS:          "peak resident set size (VmHWM in /proc/<pid>/status, sampled every 5 ms) of the runner process and of the largest process it started"}}
 	started := time.Now()
@@ -655,63 +690,102 @@ func mainErr(o options) error {
 		return os.WriteFile(path, append(raw, '\n'), 0o644)
 	}
 	var busy error
+	// Cells are measured in groups — one scenario and runtime: every batch
+	// size and its no-batch baseline. Each cell of a group is calibrated
+	// and verified first; then the timed runs go round-robin through the
+	// group (run 1 of every cell, run 2 of every cell, …), so that load
+	// from other work falls on all batch sizes alike.
+	var groups [][]Cell
 	for _, c := range cells() {
 		if filter != nil && !filter.MatchString(c.key()) {
 			continue
 		}
-		skip := func(why string) {
-			c.Skipped, c.Runs = why, []Run{}
+		if k := len(groups); k > 0 && groups[k-1][0].Scenario == c.Scenario && groups[k-1][0].Runtime == c.Runtime {
+			groups[k-1] = append(groups[k-1], c)
+		} else {
+			groups = append(groups, []Cell{c})
+		}
+	}
+	for _, group := range groups {
+		skip := func(c *Cell, why string) {
+			c.Skipped, c.Runs, c.N, c.Noisy = why, []Run{}, 0, false
 			fmt.Fprintf(os.Stderr, "%-36s NOT MEASURED: %s\n", c.key(), why)
 		}
-		if tool := needs[c.Runtime]; tool != "" {
-			if _, err := exec.LookPath(tool); err != nil {
-				skip(tool + " is not on PATH")
-				res.Cells = append(res.Cells, c)
+		live := make([]bool, len(group))
+		started := make([]time.Time, len(group))
+		for i := range group {
+			c := &group[i]
+			if tool := needs[c.Runtime]; tool != "" {
+				if _, err := exec.LookPath(tool); err != nil {
+					skip(c, tool+" is not on PATH")
+					continue
+				}
+			}
+			// a cell starts on a quiet machine unless -ignore-load; when
+			// the machine does not become quiet, this and every later cell
+			// is recorded as not measured
+			if busy == nil {
+				busy = o.lim.waitForQuiet()
+			}
+			if busy != nil {
+				skip(c, fmt.Sprintf("the machine was busy (1-minute load average %.1f, limit %.0f, waited %s)", loadAverage(), o.lim.MaxLoad, o.lim.LoadWait))
 				continue
 			}
+			responsive()
+			started[i] = time.Now()
+			err := b.calibrate(c)
+			var lim *errLimit
+			if errors.As(err, &lim) {
+				fmt.Fprintf(os.Stderr, "%-36s %s; trying once more\n", c.key(), lim.msg)
+				time.Sleep(5 * time.Second)
+				c.N = 0
+				err = b.calibrate(c)
+			}
+			switch {
+			case errors.As(err, &lim):
+				skip(c, lim.msg)
+			case err != nil:
+				return err
+			default:
+				live[i] = true
+			}
 		}
-		// every cell starts on a quiet machine; when the machine does not
-		// become quiet, this and every later cell is recorded as not
-		// measured — the load gate is never overridden
-		if busy == nil {
-			busy = o.lim.waitForQuiet()
+		for r := 0; r < b.runs; r++ {
+			for i := range group {
+				if !live[i] {
+					continue
+				}
+				c := &group[i]
+				responsive()
+				if err := b.timed(c); err != nil {
+					var lim *errLimit
+					if !errors.As(err, &lim) {
+						return err
+					}
+					skip(c, lim.msg)
+					live[i] = false
+				}
+			}
 		}
-		if busy != nil {
+		for i := range group {
+			c := &group[i]
+			if live[i] {
+				c.finish()
+				c.CellSeconds = round(time.Since(started[i]).Seconds(), 1)
+				fmt.Fprintf(os.Stderr, "%-36s n=%-8d %12.0f records/s  (min %.0f, max %.0f; %.2f s per run, load %.1f → %.1f%s)\n", c.key(), c.N, c.MedianRecordsPerSec, c.Min, c.Max,
+					c.MedianWallSeconds, c.LoadAverageBefore, c.LoadAverageAfter, map[bool]string{true: ", NOISY", false: ""}[c.Noisy])
+			}
 			if o.update {
-				continue // keep what results.json has for this cell
+				if c.Skipped != "" && busy != nil {
+					continue // keep what results.json has for this cell
+				}
+				c.MeasuredAgain = time.Now().UTC().Format(time.RFC3339)
 			}
-			skip(fmt.Sprintf("the machine was busy (1-minute load average %.1f, limit %.0f, waited %s)", loadAverage(), o.lim.MaxLoad, o.lim.LoadWait))
-			res.Cells = append(res.Cells, c)
-			continue
+			res.Cells = append(res.Cells, *c)
 		}
-		err := b.measure(&c)
-		if cerr := b.clean(); cerr != nil {
-			return cerr
-		}
-		var lim *errLimit
-		if errors.As(err, &lim) {
-			// stopped by a limit: once more, from scratch, before giving the cell up
-			fmt.Fprintf(os.Stderr, "%-36s %s; trying once more\n", c.key(), lim.msg)
-			time.Sleep(5 * time.Second)
-			c.Runs, c.N = nil, 0
-			err = b.measure(&c)
-			if cerr := b.clean(); cerr != nil {
-				return cerr
-			}
-		}
-		switch {
-		case errors.As(err, &lim):
-			skip(lim.msg)
-		case err != nil:
+		if err := b.clean(); err != nil {
 			return err
-		default:
-			fmt.Fprintf(os.Stderr, "%-36s n=%-8d %12.0f records/s  (min %.0f, max %.0f; %.2f s per run, cell %.0f s, load %.1f → %.1f%s)\n", c.key(), c.N, c.MedianRecordsPerSec, c.Min, c.Max,
-				c.MedianWallSeconds, c.CellSeconds, c.LoadAverageBefore, c.LoadAverageAfter, map[bool]string{true: ", NOISY", false: ""}[c.Noisy])
 		}
-		if o.update {
-			c.MeasuredAgain = time.Now().UTC().Format(time.RFC3339)
-		}
-		res.Cells = append(res.Cells, c)
 		if err := save(); err != nil {
 			return err
 		}

@@ -115,8 +115,13 @@ func tables(res *Results) string {
 			"absolute numbers are lower than the same machine would give unconfined, and runtimes that use several threads (DuckDB, the runner itself) are held back most. ",
 			c.CPUCount, c.CPUs, c.Nice, map[bool]string{true: " and idle I/O priority", false: ""}[c.IOClass != ""], c.GOMAXPROCS)
 		if noisy := countNoisy(res); noisy > 0 {
-			fmt.Fprintf(&b, "**%d of %d cells are marked † (noisy):** the machine's load average was above %.0f around them%s, so other work competed for the CPUs; read them as rough. ",
-				noisy, len(res.Cells), c.MaxLoad, map[bool]string{true: " (the run was started with `-ignore-load`)", false: ""}[c.LoadIgnored])
+			lo, hi := loadRange(res)
+			fmt.Fprintf(&b, "**%d of %d measured cells are marked † (noisy):** the machine's 1-minute load average was above %.0f around them, so other work competed for the CPUs. ",
+				noisy, countMeasured(res), c.MaxLoad)
+			if c.LoadIgnored {
+				fmt.Fprintf(&b, "The load gate was bypassed (`-ignore-load`, the owner's decision for this run) and the load average was between %.1f and %.1f before the timed runs. "+
+					"**Read the numbers as relative:** within one runtime, batch size against batch size — their timed runs alternated round-robin, so background load fell on all of them alike — and not as absolute throughput. ", lo, hi)
+			}
 		}
 	}
 	fmt.Fprintf(&b, "%s; %s; R %s with jsonlite %s; Python %s; Node.js %s; DuckDB %s. Batch files in `%s` (%s). %d runs per cell.\n\n",
@@ -204,6 +209,29 @@ func dagger(c *Cell) string {
 	return m
 }
 
+func countMeasured(res *Results) (n int) {
+	for i := range res.Cells {
+		if res.Cells[i].Skipped == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// loadRange is the lowest and highest load average before a timed run.
+func loadRange(res *Results) (lo, hi float64) {
+	lo = math.Inf(1)
+	for _, c := range res.Cells {
+		for _, r := range c.Runs {
+			lo, hi = math.Min(lo, r.LoadAverage), math.Max(hi, r.LoadAverage)
+		}
+	}
+	if math.IsInf(lo, 1) {
+		lo = 0
+	}
+	return lo, hi
+}
+
 func countNoisy(res *Results) (n int) {
 	for i := range res.Cells {
 		if res.Cells[i].Noisy {
@@ -221,7 +249,8 @@ func footnote(res *Results) string {
 		s += fmt.Sprintf("; benchmark pinned to %d of %d CPUs at lowest priority", e.Confinement.CPUCount, e.Cores)
 	}
 	if n := countNoisy(res); n > 0 {
-		s += fmt.Sprintf("; %d of %d cells measured on a busy machine", n, len(res.Cells))
+		lo, hi := loadRange(res)
+		s += fmt.Sprintf("; %d of %d cells measured on a busy machine (load %.0f–%.0f): compare sizes within a runtime, not absolute values", n, countMeasured(res), lo, hi)
 	}
 	return s + ". Not a claim about other hardware."
 }
