@@ -1,0 +1,5 @@
+/openflange
+/dist/
+.openflange/
+*.test
+*.out

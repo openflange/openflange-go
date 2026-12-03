@@ -1,0 +1,252 @@
+// Package stream contains the OpenFlange data plane: items, immutable
+// batches, port kinds and media types, codecs (NDJSON, text, binary, CSV,
+// window frames) and bounded pipes with backpressure and cancellation.
+//
+// An Item on a records/values/windows port is exactly one JSON value kept as
+// its original bytes, so number literals (big integers, decimals) survive
+// byte-for-byte when an item is passed through. An Item on a text, binary or
+// batches port is an opaque chunk of bytes.
+package stream
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"iter"
+	"unicode/utf8"
+
+	"github.com/openflange/openflange-go/errs"
+)
+
+// Item is one immutable stream element. The zero Item is an empty chunk.
+type Item struct{ b []byte }
+
+// Raw wraps bytes as an Item without copying or validating. The caller must
+// not modify b afterwards. Use it for text/binary chunks or JSON that is
+// already known to be one valid, single-line value.
+func Raw(b []byte) Item { return Item{b: b} }
+
+// ParseJSON validates that b is exactly one JSON value in valid UTF-8 and
+// returns it as an Item. Surrounding whitespace is trimmed; interior
+// formatting and number literals are preserved. Values containing raw
+// newlines are compacted so the item is always a single NDJSON line.
+func ParseJSON(b []byte) (Item, error) {
+	t := bytes.TrimSpace(b)
+	if len(t) == 0 {
+		return Item{}, errs.New(errs.Format, "empty JSON value")
+	}
+	if !utf8.Valid(t) {
+		return Item{}, errs.New(errs.Format, "invalid UTF-8 in JSON value")
+	}
+	if !json.Valid(t) {
+		return Item{}, errs.New(errs.Format, "invalid JSON value: %s", truncate(t, 80))
+	}
+	if bytes.IndexByte(t, '\n') >= 0 || bytes.IndexByte(t, '\r') >= 0 {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, t); err != nil {
+			return Item{}, errs.New(errs.Format, "invalid JSON value: %v", err)
+		}
+		return Item{b: buf.Bytes()}, nil
+	}
+	return Item{b: t}, nil
+}
+
+func truncate(b []byte, n int) string {
+	if len(b) <= n {
+		return string(b)
+	}
+	return string(b[:n]) + "…"
+}
+
+// Marshal encodes a Go value as a JSON Item. json.Number and json.RawMessage
+// values are emitted verbatim; HTML escaping is disabled. Map keys are sorted
+// (use Object for ordered output).
+func Marshal(v any) (Item, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return Item{}, errs.New(errs.Format, "cannot encode value as JSON: %v", err)
+	}
+	return Item{b: bytes.TrimRight(buf.Bytes(), "\n")}, nil
+}
+
+// MustMarshal is Marshal for values known to be encodable; it panics on error.
+func MustMarshal(v any) Item {
+	it, err := Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return it
+}
+
+// String returns a JSON string Item.
+func String(s string) Item { return MustMarshal(s) }
+
+// Bytes returns the item's bytes. The caller must not modify them.
+func (it Item) Bytes() []byte { return it.b }
+
+// Len returns the item's size in bytes.
+func (it Item) Len() int { return len(it.b) }
+
+func (it Item) String() string { return string(it.b) }
+
+// Value decodes a JSON item into Go values: map[string]any, []any, string,
+// bool, nil and json.Number (numbers are never converted to float64).
+func (it Item) Value() (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(it.b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, errs.New(errs.Format, "invalid JSON item: %v", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errs.New(errs.Format, "trailing data after JSON item")
+	}
+	return v, nil
+}
+
+// Field is one member of a JSON object, with its value kept raw.
+type Field struct {
+	Name  string
+	Value Item
+}
+
+// Fields splits a JSON object item into its top-level members in document
+// order, keeping every value as raw bytes (lossless). It reports ok=false if
+// the item is not an object.
+func (it Item) Fields() (fields []Field, ok bool, err error) {
+	t := bytes.TrimLeft(it.b, " \t\r\n")
+	if len(t) == 0 || t[0] != '{' {
+		return nil, false, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(it.b))
+	dec.UseNumber()
+	if _, err := dec.Token(); err != nil {
+		return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
+		}
+		name, _ := kt.(string)
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
+		}
+		fields = append(fields, Field{Name: name, Value: Item{b: raw}})
+	}
+	return fields, true, nil
+}
+
+// Object builds a JSON object item from ordered fields.
+func Object(fields []Field) Item {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, f := range fields {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.Write(String(f.Name).b)
+		buf.WriteByte(':')
+		if len(f.Value.b) == 0 {
+			buf.WriteString("null")
+		} else {
+			buf.Write(f.Value.b)
+		}
+	}
+	buf.WriteByte('}')
+	return Item{b: buf.Bytes()}
+}
+
+// Array builds a JSON array item from items.
+func Array(items []Item) Item {
+	n := 2
+	for _, it := range items {
+		n += len(it.b) + 1
+	}
+	buf := make([]byte, 0, n)
+	buf = append(buf, '[')
+	for i, it := range items {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, it.b...)
+	}
+	buf = append(buf, ']')
+	return Item{b: buf}
+}
+
+// Elements splits a JSON array item into raw elements; ok=false if the item
+// is not an array.
+func (it Item) Elements() (elems []Item, ok bool, err error) {
+	t := bytes.TrimLeft(it.b, " \t\r\n")
+	if len(t) == 0 || t[0] != '[' {
+		return nil, false, nil
+	}
+	var raws []json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader(it.b))
+	dec.UseNumber()
+	if err := dec.Decode(&raws); err != nil {
+		return nil, false, errs.New(errs.Format, "invalid JSON array: %v", err)
+	}
+	elems = make([]Item, len(raws))
+	for i, r := range raws {
+		elems[i] = Item{b: r}
+	}
+	return elems, true, nil
+}
+
+// Batch is an immutable, ordered group of items: the transport unit between
+// nodes. Batches never imply logical (window) boundaries. The same Batch value
+// may be delivered to several consumers; nobody may modify it.
+type Batch struct {
+	items []Item
+	size  int
+}
+
+// MaxBatchItems is the default maximum number of items per batch.
+const MaxBatchItems = 256
+
+// NewBatch creates a batch that takes ownership of items (the caller must not
+// modify the slice afterwards).
+func NewBatch(items []Item) Batch {
+	n := 0
+	for _, it := range items {
+		n += len(it.b)
+	}
+	return Batch{items: items, size: n}
+}
+
+// BatchOf creates a batch from the given items.
+func BatchOf(items ...Item) Batch { return NewBatch(items) }
+
+// Len returns the number of items.
+func (b Batch) Len() int { return len(b.items) }
+
+// Bytes returns the total payload size of the items in bytes.
+func (b Batch) Bytes() int { return b.size }
+
+// At returns item i.
+func (b Batch) At(i int) Item { return b.items[i] }
+
+// All iterates over the items in order.
+func (b Batch) All() iter.Seq2[int, Item] {
+	return func(yield func(int, Item) bool) {
+		for i, it := range b.items {
+			if !yield(i, it) {
+				return
+			}
+		}
+	}
+}
+
+// Slice returns the sub-batch [i, j) sharing the same immutable items.
+func (b Batch) Slice(i, j int) Batch { return NewBatch(b.items[i:j:j]) }
+
+// Items returns a copy of the items.
+func (b Batch) Items() []Item { return append([]Item(nil), b.items...) }
+
+func (b Batch) String() string { return fmt.Sprintf("Batch(%d items, %d bytes)", len(b.items), b.size) }
