@@ -211,6 +211,11 @@ func (c *conv) scalar(n *yaml.Node, path string) (any, error) {
 		}
 		return nil, c.errAt(n, path, "integer %q is out of range", n.Value)
 	case "!!float":
+		// yaml.v3 resolves a decimal integer beyond the uint64 range as a
+		// float; keep its literal instead of silently rounding it.
+		if s := strings.ReplaceAll(n.Value, "_", ""); n.Style == 0 && isDecimalInt(s) {
+			return json.Number(strings.TrimPrefix(s, "+")), nil
+		}
 		var f float64
 		if err := n.Decode(&f); err != nil {
 			return nil, c.errAt(n, path, "invalid number %q", n.Value)

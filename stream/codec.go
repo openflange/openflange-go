@@ -62,9 +62,10 @@ func NewEncoder(mediaType string, w io.Writer) Writer {
 // per "\n"-terminated line, a missing final newline is tolerated, blank lines
 // and a byte order mark are E_FORMAT errors.
 type NDJSONReader struct {
-	br   *bufio.Reader
-	line int64
-	eof  bool
+	br    *bufio.Reader
+	line  int64
+	eof   bool
+	arena []byte
 }
 
 // NewNDJSONReader creates an NDJSONReader.
@@ -83,6 +84,9 @@ func (r *NDJSONReader) Read(ctx context.Context) (Batch, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return Batch{}, err
+		}
+		if items == nil {
+			items = make([]Item, 0, 64)
 		}
 		line, err := r.readLine()
 		if err != nil && err != io.EOF {
@@ -119,15 +123,35 @@ func (r *NDJSONReader) Read(ctx context.Context) (Batch, error) {
 
 // readLine returns the next line without its terminator. The returned slice
 // is freshly allocated.
+// readLine returns the next line without its terminator. Lines are copied
+// into a shared arena (one allocation per arenaBytes of input instead of one
+// per line); each returned slice has its capacity clipped to its length.
 func (r *NDJSONReader) readLine() ([]byte, error) {
+	frag, err := r.br.ReadSlice('\n')
+	if err == nil || (err == io.EOF && len(frag) <= arenaBytes) {
+		if len(frag) > MaxLineBytes {
+			return nil, errs.New(errs.Format, "NDJSON line %d exceeds %d bytes", r.line+1, MaxLineBytes)
+		}
+		n := len(frag)
+		if err == nil {
+			n-- // drop the newline
+		}
+		if cap(r.arena)-len(r.arena) < n {
+			r.arena = make([]byte, 0, max(arenaBytes, n))
+		}
+		start := len(r.arena)
+		r.arena = append(r.arena, frag[:n]...)
+		return r.arena[start:len(r.arena):len(r.arena)], err
+	}
+	// a line longer than the read buffer: assemble it on its own
 	var out []byte
 	for {
-		frag, err := r.br.ReadSlice('\n')
 		if len(out)+len(frag) > MaxLineBytes {
 			return nil, errs.New(errs.Format, "NDJSON line %d exceeds %d bytes", r.line+1, MaxLineBytes)
 		}
 		out = append(out, frag...)
 		if err == bufio.ErrBufferFull {
+			frag, err = r.br.ReadSlice('\n')
 			continue
 		}
 		if err != nil {
@@ -139,6 +163,10 @@ func (r *NDJSONReader) readLine() ([]byte, error) {
 		return out[:len(out)-1], nil
 	}
 }
+
+// arenaBytes is the size of the chunks NDJSON lines are copied into. An item
+// that is retained keeps at most its chunk alive.
+const arenaBytes = 16 << 10
 
 // NDJSONWriter encodes items as NDJSON lines; every line (including the last)
 // ends with "\n".

@@ -15,6 +15,7 @@ import (
 	"io"
 	"iter"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/openflange/openflange-go/errs"
 )
@@ -116,7 +117,11 @@ type Field struct {
 // Fields splits a JSON object item into its top-level members in document
 // order, keeping every value as raw bytes (lossless). It reports ok=false if
 // the item is not an object.
-func (it Item) Fields() (fields []Field, ok bool, err error) {
+func (it Item) Fields() (fields []Field, ok bool, err error) { return it.AppendFields(nil) }
+
+// AppendFields is Fields with a caller-provided buffer: the members are
+// appended to dst[:0], so a loop over many items allocates nothing.
+func (it Item) AppendFields(dst []Field) (fields []Field, ok bool, err error) {
 	b := it.b
 	i := skipWS(b, 0)
 	if i >= len(b) || b[i] != '{' {
@@ -129,7 +134,10 @@ func (it Item) Fields() (fields []Field, ok bool, err error) {
 	if i < len(b) && b[i] == '}' {
 		return nil, true, nil
 	}
-	fields = make([]Field, 0, 8)
+	if dst == nil {
+		dst = make([]Field, 0, 8)
+	}
+	fields = dst[:0]
 	for {
 		i = skipWS(b, i)
 		if i >= len(b) || b[i] != '"' {
@@ -143,9 +151,15 @@ func (it Item) Fields() (fields []Field, ok bool, err error) {
 		var name string
 		raw := b[ks+1 : i-1]
 		if bytes.IndexByte(raw, '\\') < 0 {
-			name = string(raw)
-		} else if json.Unmarshal(b[ks:i], &name) != nil {
-			return bad()
+			// Item bytes are immutable, so the name can alias them instead
+			// of being copied (one allocation per member otherwise).
+			name = unsafe.String(unsafe.SliceData(raw), len(raw))
+		} else {
+			var decoded string
+			if json.Unmarshal(b[ks:i], &decoded) != nil {
+				return bad()
+			}
+			name = decoded
 		}
 		i = skipWS(b, i)
 		if i >= len(b) || b[i] != ':' {

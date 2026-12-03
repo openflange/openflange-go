@@ -69,6 +69,9 @@ func NormalizeMediaType(s string) (string, error) {
 	if err != nil {
 		return "", errs.New(errs.Media, "invalid media type %q: %v", s, err)
 	}
+	if typ, sub, ok := strings.Cut(t, "/"); !ok || typ == "" || sub == "" || strings.Contains(sub, "/") {
+		return "", errs.New(errs.Media, "invalid media type %q: expected type/subtype", s)
+	}
 	if t == "text/plain" && params["charset"] == "" {
 		params["charset"] = "utf-8"
 	}
