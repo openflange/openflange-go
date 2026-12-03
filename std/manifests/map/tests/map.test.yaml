@@ -1,0 +1,31 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: maps scalars
+    parameters: {expr: "item * 2"}
+    inputs:
+      in: {values: [1, 2, 3]}
+    expect:
+      outputs:
+        out: {values: [2, 4, 6]}
+  - name: builds objects in insertion order
+    parameters: {expr: '{"name": item["name"].upper(), "n": len(item["name"])}'}
+    inputs:
+      in: {values: [{name: ada}, {name: grace}]}
+    expect:
+      outputs:
+        out: {values: [{name: ADA, n: 3}, {name: GRACE, n: 5}]}
+  - name: empty input gives empty output
+    parameters: {expr: "item"}
+    inputs:
+      in: {values: []}
+    expect:
+      outputs:
+        out: {count: 0}
+  - name: a failing expression fails the run
+    parameters: {expr: "item.upper()"}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

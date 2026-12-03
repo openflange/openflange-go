@@ -1,0 +1,28 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: one execution, two consumers
+    inputs:
+      email: {values: ["Alice@Example.COM", "Bob@Example.org"]}
+    expect:
+      outputs:
+        masked: {values: ["a***e@example.com", "b*b@example.org"]}
+        normalized: {values: ["alice@example.com", "bob@example.org"]}
+        rejected: {count: 0}
+  - name: rejected routing keeps the run alive
+    inputs:
+      email: {values: ["Alice@Example.COM", "NOT AN ADDRESS", "x@y.z"]}
+    expect:
+      outputs:
+        masked: {values: ["a***e@example.com", "*@y.z"]}
+        normalized: {values: ["alice@example.com", "not an address", "x@y.z"]}
+        rejected:
+          values: [{value: "not an address", reason: "contains whitespace"}]
+  - name: without a rejected consumer an invalid address fails the run
+    inputs:
+      email: {values: ["missing-at"]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}

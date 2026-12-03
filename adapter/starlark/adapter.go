@@ -186,9 +186,21 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 			bufs[name] = &portBuf{kind: m.Outputs[name].Kind}
 		}
 	}
+	// A returned value goes to the sole output; with several outputs, to the
+	// only required one (optional side outputs such as `rejected` use emit()).
 	sole := ""
 	if len(m.Outputs) == 1 {
 		sole = p.outs[0]
+	} else {
+		for _, name := range p.outs {
+			if m.Outputs[name].Required {
+				if sole != "" {
+					sole = ""
+					break
+				}
+				sole = name
+			}
+		}
 	}
 	builtins := map[string]*sl.Builtin{
 		"emit": sl.NewBuiltin("emit", func(_ *sl.Thread, b *sl.Builtin, args sl.Tuple, kwargs []sl.Tuple) (sl.Value, error) {
@@ -279,7 +291,7 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) err
 			}
 			if out != sl.None {
 				if sole == "" {
-					return errs.New(errs.Runtime, "item %d: `%s` returned a value but %s has %d outputs; use emit(port, value)", ordinal, m.Implementation.Entrypoint, m.ID, len(m.Outputs))
+					return errs.New(errs.Runtime, "item %d: `%s` returned a value but %s has %d outputs and no single required one; use emit(port, value)", ordinal, m.Implementation.Entrypoint, m.ID, len(m.Outputs))
 				}
 				if pb := bufs[sole]; pb != nil {
 					if err := pb.add(out); err != nil {

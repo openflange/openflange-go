@@ -1,0 +1,20 @@
+# Implementation graph of normalize-and-mask-email (referenced by OPENFLANGE.md).
+spec: openflange.org/pipeline/v0.1
+nodes:
+  lowercase:
+    pipe: ../pipes/lowercase
+    inputs:
+      text:
+        from: inputs.email
+  mask:
+    pipe: ../pipes/mask-email
+    inputs:
+      email:
+        from: lowercase.outputs.text
+    parameters:
+      character: {$param: character}
+      preserveFirst: {$param: preserveFirst}
+      preserveLast: {$param: preserveLast}
+outputs:
+  email:
+    from: mask.outputs.email

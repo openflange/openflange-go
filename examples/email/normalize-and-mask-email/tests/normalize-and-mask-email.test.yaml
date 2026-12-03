@@ -1,0 +1,35 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: lowercases then masks
+    inputs:
+      email: {values: ["Alice@Example.COM"]}
+    expect:
+      outputs:
+        email: {values: ["a***e@example.com"]}
+  - name: Unicode and short local parts
+    inputs:
+      email: {values: ["Ünïcödé@example.com", "AB@x.io"]}
+    expect:
+      outputs:
+        email: {values: ["ü*****é@example.com", "**@x.io"]}
+  - name: parameters are forwarded to the mask node
+    parameters: {character: "#", preserveFirst: 0, preserveLast: 2}
+    inputs:
+      email: {values: ["Alice@Example.COM"]}
+    expect:
+      outputs:
+        email: {values: ["###ce@example.com"]}
+  - name: invalid address fails because rejected is not routed
+    inputs:
+      email: {values: ["not-an-address"]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+  - name: parameter bounds are enforced at the composite boundary
+    parameters: {preserveFirst: 9}
+    inputs:
+      email: {values: ["a@b.c"]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

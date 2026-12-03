@@ -1,0 +1,17 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: skips the first
+    parameters: {count: 1}
+    inputs:
+      in: {values: [a, b, c]}
+    expect:
+      outputs:
+        out: {values: [b, c]}
+  - name: skipping more than available gives an empty stream
+    parameters: {count: 5}
+    inputs:
+      in: {values: [a]}
+    expect:
+      outputs:
+        out: {count: 0}

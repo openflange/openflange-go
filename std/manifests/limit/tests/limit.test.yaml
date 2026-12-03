@@ -1,0 +1,31 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: first two
+    parameters: {count: 2}
+    inputs:
+      in: {values: [a, b, c]}
+    expect:
+      outputs:
+        out: {values: [a, b]}
+  - name: count larger than the stream
+    parameters: {count: 10}
+    inputs:
+      in: {values: [1]}
+    expect:
+      outputs:
+        out: {values: [1]}
+  - name: zero
+    parameters: {count: 0}
+    inputs:
+      in: {values: [1, 2]}
+    expect:
+      outputs:
+        out: {count: 0}
+  - name: negative count is rejected
+    parameters: {count: -1}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_PARAM}

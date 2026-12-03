@@ -117,48 +117,159 @@ type Field struct {
 // order, keeping every value as raw bytes (lossless). It reports ok=false if
 // the item is not an object.
 func (it Item) Fields() (fields []Field, ok bool, err error) {
-	t := bytes.TrimLeft(it.b, " \t\r\n")
-	if len(t) == 0 || t[0] != '{' {
+	b := it.b
+	i := skipWS(b, 0)
+	if i >= len(b) || b[i] != '{' {
 		return nil, false, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(it.b))
-	dec.UseNumber()
-	if _, err := dec.Token(); err != nil {
-		return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
+	bad := func() ([]Field, bool, error) {
+		return nil, false, errs.New(errs.Format, "invalid JSON object: %s", truncate(b, 80))
 	}
-	for dec.More() {
-		kt, err := dec.Token()
-		if err != nil {
-			return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
-		}
-		name, _ := kt.(string)
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, false, errs.New(errs.Format, "invalid JSON object: %v", err)
-		}
-		fields = append(fields, Field{Name: name, Value: Item{b: raw}})
+	i = skipWS(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return nil, true, nil
 	}
-	return fields, true, nil
+	fields = make([]Field, 0, 8)
+	for {
+		i = skipWS(b, i)
+		if i >= len(b) || b[i] != '"' {
+			return bad()
+		}
+		ks := i
+		i = skipString(b, i)
+		if i < 0 {
+			return bad()
+		}
+		var name string
+		raw := b[ks+1 : i-1]
+		if bytes.IndexByte(raw, '\\') < 0 {
+			name = string(raw)
+		} else if json.Unmarshal(b[ks:i], &name) != nil {
+			return bad()
+		}
+		i = skipWS(b, i)
+		if i >= len(b) || b[i] != ':' {
+			return bad()
+		}
+		i = skipWS(b, i+1)
+		vs := i
+		i = skipValue(b, i)
+		if i < 0 {
+			return bad()
+		}
+		fields = append(fields, Field{Name: name, Value: Item{b: b[vs:i:i]}})
+		i = skipWS(b, i)
+		if i >= len(b) {
+			return bad()
+		}
+		if b[i] == ',' {
+			i++
+			continue
+		}
+		if b[i] == '}' {
+			return fields, true, nil
+		}
+		return bad()
+	}
+}
+
+func skipWS(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skipString returns the index after the string starting at b[i] == '"'.
+func skipString(b []byte, i int) int {
+	for i++; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// skipValue returns the index after the JSON value starting at b[i].
+func skipValue(b []byte, i int) int {
+	if i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '"':
+		return skipString(b, i)
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				i = skipString(b, i)
+				if i < 0 {
+					return -1
+				}
+				continue
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1
+				}
+			}
+			i++
+		}
+		return -1
+	}
+	start := i
+	for i < len(b) {
+		switch b[i] {
+		case ',', '}', ']', ' ', '\t', '\n', '\r':
+			if i == start {
+				return -1
+			}
+			return i
+		}
+		i++
+	}
+	if i == start {
+		return -1
+	}
+	return i
 }
 
 // Object builds a JSON object item from ordered fields.
-func Object(fields []Field) Item {
-	var buf bytes.Buffer
-	buf.WriteByte('{')
+func Object(fields []Field) Item { return Item{b: AppendObject(nil, fields)} }
+
+// AppendObject appends the JSON object made of the ordered fields to dst.
+func AppendObject(dst []byte, fields []Field) []byte {
+	dst = append(dst, '{')
 	for i, f := range fields {
 		if i > 0 {
-			buf.WriteByte(',')
+			dst = append(dst, ',')
 		}
-		buf.Write(String(f.Name).b)
-		buf.WriteByte(':')
+		dst = appendQuoted(dst, f.Name)
+		dst = append(dst, ':')
 		if len(f.Value.b) == 0 {
-			buf.WriteString("null")
+			dst = append(dst, "null"...)
 		} else {
-			buf.Write(f.Value.b)
+			dst = append(dst, f.Value.b...)
 		}
 	}
-	buf.WriteByte('}')
-	return Item{b: buf.Bytes()}
+	return append(dst, '}')
+}
+
+func appendQuoted(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == '"' || c == '\\' || c >= 0x80 {
+			return append(dst, String(s).b...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"')
 }
 
 // Array builds a JSON array item from items.

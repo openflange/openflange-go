@@ -1,0 +1,8 @@
+# Package index of the OpenFlange email reference fixture.
+spec: openflange.org/package/v0.1
+default: normalize-and-mask-email
+pipes:
+  - pipes/lowercase
+  - pipes/mask-email
+  - normalize-and-mask-email
+  - normalize-and-mask-email-branching

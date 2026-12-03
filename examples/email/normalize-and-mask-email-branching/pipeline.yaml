@@ -1,0 +1,15 @@
+# Branching variant: lowercase.outputs.text has two consumers (broadcast).
+spec: openflange.org/pipeline/v0.1
+nodes:
+  lowercase:
+    pipe: ../pipes/lowercase
+    inputs:
+      text: {from: inputs.email}
+  mask:
+    pipe: ../pipes/mask-email
+    inputs:
+      email: {from: lowercase.outputs.text}
+outputs:
+  masked: {from: mask.outputs.email}
+  normalized: {from: lowercase.outputs.text}
+  rejected: {from: mask.outputs.rejected}

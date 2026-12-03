@@ -1,0 +1,24 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: projects and reorders
+    parameters: {fields: [b, a]}
+    inputs:
+      in: {values: [{a: 1, b: 2, c: 3}]}
+    expect:
+      outputs:
+        out: {text: "{\"b\":2,\"a\":1}\n"}
+  - name: missing fields are omitted
+    parameters: {fields: [a, z]}
+    inputs:
+      in: {values: [{a: 1}]}
+    expect:
+      outputs:
+        out: {values: [{a: 1}]}
+  - name: non-objects fail
+    parameters: {fields: [a]}
+    inputs:
+      in: {values: [1]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

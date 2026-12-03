@@ -1,0 +1,27 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: keeps matching items
+    parameters: {expr: "item % 2 == 0"}
+    inputs:
+      in: {values: [1, 2, 3, 4]}
+    expect:
+      outputs:
+        out: {values: [2, 4]}
+        rejected: {disabled: true}
+  - name: routes the rest to rejected when connected
+    parameters: {expr: "item['ok']"}
+    inputs:
+      in: {values: [{ok: true, id: 1}, {ok: false, id: 2}]}
+    expect:
+      outputs:
+        out: {values: [{ok: true, id: 1}]}
+        rejected: {values: [{ok: false, id: 2}]}
+  - name: preserves big number literals of passed items
+    parameters: {expr: "True"}
+    inputs:
+      in: {text: "{\"n\":12345678901234567890123,\"d\":0.10}\n"}
+    expect:
+      outputs:
+        out: {text: "{\"n\":12345678901234567890123,\"d\":0.10}\n"}
+        rejected: {disabled: true}
