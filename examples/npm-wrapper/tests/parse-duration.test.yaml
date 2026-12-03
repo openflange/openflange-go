@@ -1,0 +1,42 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: durations become milliseconds
+    grants: {subprocess: true}
+    inputs:
+      text: {values: ["2 days", "1.5h", "90s", "100"]}
+    expect:
+      outputs:
+        durations:
+          values:
+            - {text: "2 days", ms: 172800000}
+            - {text: "1.5h", ms: 5400000}
+            - {text: "90s", ms: 90000}
+            - {text: "100", ms: 100}
+
+  - name: text that is not a duration gives an explicit null
+    grants: {subprocess: true}
+    inputs:
+      text: {values: ["soon", "", "2 days"]}
+    expect:
+      outputs:
+        durations:
+          values:
+            - {text: "soon", ms: null}
+            - {text: "", ms: null}
+            - {text: "2 days", ms: 172800000}
+
+  - name: empty stream
+    grants: {subprocess: true}
+    inputs:
+      text: {values: []}
+    expect:
+      outputs:
+        durations: {count: 0}
+
+  - name: a non-string item fails the run
+    grants: {subprocess: true}
+    inputs:
+      text: {values: [42]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

@@ -1,0 +1,12 @@
+{
+  "name": "@openflange-examples/parse-duration",
+  "version": "0.1.0",
+  "description": "OpenFlange example: a pipe wrapping the npm package `ms`.",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": { "node": ">=18" },
+  "openflange": { "manifest": "OPENFLANGE.md" },
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}

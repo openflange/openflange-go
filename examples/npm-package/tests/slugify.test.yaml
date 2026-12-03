@@ -1,0 +1,33 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: titles become slugs
+    grants: {subprocess: true}
+    inputs:
+      text: {values: ["Hello, World!", "Crème Brûlée à la carte", "  already-a-slug  "]}
+    expect:
+      outputs:
+        slug: {values: ["hello-world", "creme-brulee-a-la-carte", "already-a-slug"]}
+
+  - name: letters of any script are kept; no letters gives the empty string
+    grants: {subprocess: true}
+    inputs:
+      text: {values: ["日本語 のタイトル", "!!!", ""]}
+    expect:
+      outputs:
+        slug: {values: ["日本語-のタイトル", "", ""]}
+
+  - name: empty stream
+    grants: {subprocess: true}
+    inputs:
+      text: {values: []}
+    expect:
+      outputs:
+        slug: {count: 0}
+
+  - name: a non-string item fails the run
+    grants: {subprocess: true}
+    inputs:
+      text: {values: [42]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}

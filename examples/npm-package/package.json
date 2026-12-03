@@ -1,0 +1,11 @@
+{
+  "name": "@openflange-examples/slugify",
+  "version": "0.1.0",
+  "description": "OpenFlange example pipe: turns strings into URL slugs.",
+  "license": "Apache-2.0",
+  "private": true,
+  "bin": { "openflange-slugify": "slugify.js" },
+  "files": ["slugify.js", "OPENFLANGE.md", "tests"],
+  "engines": { "node": ">=18" },
+  "openflange": { "manifest": "OPENFLANGE.md" }
+}
