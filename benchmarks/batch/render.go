@@ -102,10 +102,23 @@ func find(res *Results, scenario, rt, mode string, maxItems int) *Cell {
 
 var modeLabel = map[string]string{"lines": "`lines`", "file": "`file`", "list": "`process_batch`"}
 
+// charts is the <picture> markup of the two charts, light and dark.
+const charts = `<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/throughput-dark.svg">
+  <img src="charts/throughput-light.svg" alt="Line charts of median records per second against maxItems on logarithmic axes, one line per runtime: array lines on the left (R, Python, Node.js, Starlark), batch files on the right (R, Python, Node.js, DuckDB). The numbers are in the tables below.">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="charts/slow-call-dark.svg">
+  <img src="charts/slow-call-light.svg" alt="Line chart of median records per second against maxItems for a Python pipe that sleeps 5 ms per call, with the ceiling of 200 calls per second times maxItems. The numbers are in the tables below.">
+</picture>
+`
+
 func tables(res *Results) string {
 	var b strings.Builder
+	b.WriteString("\n" + charts)
 	e := res.Environment
-	fmt.Fprintf(&b, "\nMeasured %s on commit `%.12s`%s — %s, %d logical CPUs, %.1f GiB RAM, %s (%s)%s; 1-minute load average %.1f at the start and %.1f at the end. ",
+	fmt.Fprintf(&b, "\nMachine-readable: [`results.json`](results.json); the charts and these tables are generated from it.\n\nMeasured %s on commit `%.12s`%s — %s, %d logical CPUs, %.1f GiB RAM, %s (%s)%s; 1-minute load average %.1f at the start and %.1f at the end. ",
 		e.Date[:10], e.Commit, map[bool]string{true: " (with uncommitted changes)", false: ""}[e.CommitDirty], e.CPUModel, e.Cores, e.RAMGiB, e.OS, e.Kernel,
 		map[bool]string{true: ", virtualised", false: ""}[e.Virtualised != ""], e.LoadAverageStart, e.LoadAverageEnd)
 	if c := e.Confinement; c.Dedicated {
@@ -119,7 +132,7 @@ func tables(res *Results) string {
 			fmt.Fprintf(&b, "**%d of %d measured cells are marked † (noisy):** the machine's 1-minute load average was above %.0f around them, so other work competed for the CPUs. ",
 				noisy, countMeasured(res), c.MaxLoad)
 			if c.LoadIgnored {
-				fmt.Fprintf(&b, "The load gate was bypassed (`-ignore-load`, the owner's decision for this run) and the load average was between %.1f and %.1f before the timed runs. "+
+				fmt.Fprintf(&b, "The load gate was bypassed (`-ignore-load`) and the load average was between %.1f and %.1f before the timed runs. "+
 					"**Read the numbers as relative:** within one runtime, batch size against batch size — their timed runs alternated round-robin, so background load fell on all of them alike — and not as absolute throughput. ", lo, hi)
 			}
 		}

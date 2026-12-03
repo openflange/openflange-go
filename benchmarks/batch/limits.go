@@ -8,12 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // limits is what keeps the benchmark from taking over a machine it shares
@@ -114,16 +113,17 @@ func (l *limits) confine() error {
 		l.ionice = err == nil
 		return nil
 	}
+	if !canPin {
+		return fmt.Errorf("confining the benchmark to two CPUs needs Linux (taskset and CPU affinity); on %s run it with -dedicated on a machine that is otherwise idle", runtime.GOOS)
+	}
 	if l.CPUs == "" {
-		var set unix.CPUSet
-		if err := unix.SchedGetaffinity(0, &set); err != nil {
+		cpus, err := allowedCPUs()
+		if err != nil {
 			return err
 		}
 		var allowed []string
-		for i := 0; i < 4096; i++ {
-			if set.IsSet(i) {
-				allowed = append(allowed, strconv.Itoa(i))
-			}
+		for _, i := range cpus {
+			allowed = append(allowed, strconv.Itoa(i))
 		}
 		if len(allowed) > 2 {
 			allowed = allowed[len(allowed)-2:]
@@ -163,12 +163,10 @@ func (l *limits) confine() error {
 
 func (l *limits) describe() Confinement {
 	c := Confinement{Dedicated: l.Dedicated, MaxRSSMiB: l.MaxRSSMiB, MaxRunSeconds: l.MaxRunSeconds, GOMAXPROCS: os.Getenv("GOMAXPROCS")}
-	var set unix.CPUSet
-	if unix.SchedGetaffinity(0, &set) == nil {
-		c.CPUCount = set.Count()
+	if cpus, err := allowedCPUs(); err == nil {
+		c.CPUCount = len(cpus)
 	}
-	c.Nice, _ = unix.Getpriority(unix.PRIO_PROCESS, 0)
-	c.Nice = 20 - c.Nice // the system call returns 20 - nice
+	c.Nice = niceness()
 	if !l.Dedicated {
 		c.CPUs, c.MaxLoad, c.LoadIgnored = l.CPUs, l.MaxLoad, l.IgnoreLoad
 		if l.ionice {

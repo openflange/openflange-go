@@ -190,6 +190,13 @@ func cells() []Cell {
 
 var needs = map[string]string{"r": "Rscript", "python": "python3", "node": "node", "duckdb": "duckdb"}
 
+// The cells and size of -quick: per runtime the baseline and one batch
+// size of each delivery, on 2,000 records, one run each.
+const (
+	quickCells = `^tidy/(r|python|node)/(none|lines/100|file/1000)$|^tidy/duckdb/(none|file/1000)$|^tidy/starlark/(none|list/100)$|^slow-call/python/(none|lines/100)$`
+	quickN     = 2_000
+)
+
 // minBatches is the least number of full batches in a calibrated run.
 const minBatches = 5
 
@@ -490,8 +497,13 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// loadAverage is the machine's 1-minute load average (Linux: /proc/loadavg;
+// macOS: sysctl vm.loadavg, "{ 1.23 1.10 1.00 }").
 func loadAverage() float64 {
-	raw, _ := os.ReadFile("/proc/loadavg")
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		raw = []byte(strings.Trim(output("sysctl", "-n", "vm.loadavg"), "{} "))
+	}
 	if f := strings.Fields(string(raw)); len(f) > 0 {
 		v, _ := strconv.ParseFloat(f[0], 64)
 		return v
@@ -505,6 +517,10 @@ func environment(root, openflange string) Environment {
 	e.Commit = output("git", "-C", root, "rev-parse", "HEAD")
 	e.CommitDirty = output("git", "-C", root, "status", "--porcelain", "--untracked-files=no") != ""
 	if raw, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		// all CPUs of the machine, not only those this process is pinned to
+		if n := strings.Count(string(raw), "\nprocessor\t") + map[bool]int{true: 1}[strings.HasPrefix(string(raw), "processor\t")]; n > 0 {
+			e.Cores = n
+		}
 		if m := regexp.MustCompile(`(?m)^model name\s*:\s*(.+)$`).FindStringSubmatch(string(raw)); m != nil {
 			e.CPUModel = strings.TrimSpace(m[1])
 		}
@@ -522,6 +538,13 @@ func environment(root, openflange string) Environment {
 		if m := regexp.MustCompile(`(?m)^PRETTY_NAME="?([^"\n]+)"?$`).FindStringSubmatch(string(raw)); m != nil {
 			e.OS = m[1]
 		}
+	}
+	if runtime.GOOS == "darwin" {
+		e.CPUModel = output("sysctl", "-n", "machdep.cpu.brand_string")
+		if b, err := strconv.ParseFloat(output("sysctl", "-n", "hw.memsize"), 64); err == nil {
+			e.RAMGiB = round(b/(1<<30), 1)
+		}
+		e.OS = "macOS " + output("sw_vers", "-productVersion")
 	}
 	e.Kernel = output("uname", "-sr")
 	e.OpenFlange = firstLine(output(openflange, "version"))
@@ -553,7 +576,8 @@ func repoRoot() (string, error) {
 }
 
 type options struct {
-	render, update        bool
+	render, update, quick bool
+	summary               bool
 	out, only, openflange string
 	runs, maxN, fixedN    int
 	minSeconds            float64
@@ -570,6 +594,8 @@ func main() {
 	flag.IntVar(&o.maxN, "max-n", maxRecords, "largest dataset size")
 	flag.IntVar(&o.fixedN, "n", 0, "use this dataset size for every cell instead of calibrating")
 	flag.StringVar(&o.openflange, "openflange", "", "the openflange binary to measure (default: build ./cmd/openflange)")
+	flag.BoolVar(&o.summary, "summary", false, "do not measure: check results.json (or -out) — every cell measured and verified, none noisy, short batches or widely spread — and exit 1 if not")
+	flag.BoolVar(&o.quick, "quick", false, "smoke test of the setup (a few minutes at most): one run of a few cells per runtime on 2,000 records, every output verified; writes quick/results.json, charts and README under the working directory, never the published files")
 	flag.BoolVar(&o.update, "update", false, "with -only: measure those cells again and replace them in results.json")
 	o.lim.flags()
 	flag.Parse()
@@ -588,6 +614,19 @@ func mainErr(o options) error {
 	published := filepath.Join(dir, "results.json")
 	if o.render {
 		return renderAll(dir, published)
+	}
+	if o.summary {
+		path := published
+		if o.out != "" {
+			path = o.out
+		}
+		return summarise(path)
+	}
+	if o.quick {
+		if o.only != "" || o.update || o.fixedN > 0 {
+			return errors.New("-quick chooses its own cells and sizes: no -only, -update or -n")
+		}
+		o.only, o.fixedN, o.runs = quickCells, quickN, 1
 	}
 	if o.maxN > maxRecords || o.maxN < ladder[0] || o.runs < 1 || o.fixedN > maxRecords {
 		return fmt.Errorf("-max-n and -n are at most %d and -runs at least 1", maxRecords)
@@ -609,9 +648,16 @@ func mainErr(o options) error {
 	}
 	defer os.RemoveAll(work)
 	out := o.out
+	quickDir := filepath.Join(filepath.Dir(work), "quick")
 	if out == "" {
 		out = published
-		if partial && !o.update {
+		switch {
+		case o.quick:
+			if err := os.MkdirAll(quickDir, 0o755); err != nil {
+				return err
+			}
+			out = filepath.Join(quickDir, "results.json")
+		case partial && !o.update:
 			out = filepath.Join(filepath.Dir(work), "partial-results.json")
 		}
 	}
@@ -651,7 +697,7 @@ func mainErr(o options) error {
 		Method: Method{RunsPerCell: o.runs, MinSecondsTarget: o.minSeconds,
 			Timing:       "wall-clock time of one `openflange run <pipe> --input records=<file> --output records=<file>` process from start to exit: runner start, interpreter start, reading, the pipe, writing; recordsPerSec = n / wallSeconds. Cells are grouped by scenario and runtime; within a group every cell is calibrated first, then the timed runs go round-robin (run 1 of every cell, then run 2, …) so that background load falls on all batch sizes alike. runs[].loadAverage is the 1-minute load average just before each run",
 			Verification: "the SHA-256 of every run's output file equals that of the reference implementation's output for the same n (benchmarks/batch/data.go), byte for byte",
-			RSS:          "peak resident set size (VmHWM in /proc/<pid>/status, sampled every 5 ms) of the runner process and of the largest process it started"}}
+			RSS:          rssMethod()}}
 	started := time.Now()
 	// save writes what has been measured so far, so that an interrupted or
 	// stopped run keeps its cells; with -update it merges them into the
@@ -706,7 +752,8 @@ func mainErr(o options) error {
 			groups = append(groups, []Cell{c})
 		}
 	}
-	for _, group := range groups {
+	for gi, group := range groups {
+		fmt.Fprintf(os.Stderr, "[%d/%d] %s/%s: %d cells (elapsed %s)\n", gi+1, len(groups), group[0].Scenario, group[0].Runtime, len(group), time.Since(started).Round(time.Second))
 		skip := func(c *Cell, why string) {
 			c.Skipped, c.Runs, c.N, c.Noisy = why, []Run{}, 0, false
 			fmt.Fprintf(os.Stderr, "%-36s NOT MEASURED: %s\n", c.key(), why)
@@ -794,6 +841,32 @@ func mainErr(o options) error {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "wrote", out)
+	if o.quick && busy == nil {
+		// the whole pipeline once: results → charts and tables, in a copy
+		readme, err := os.ReadFile(filepath.Join(dir, "README.md"))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(quickDir, "README.md"), readme, 0o644); err != nil {
+			return err
+		}
+		if err := renderAll(quickDir, out); err != nil {
+			return err
+		}
+		measured, skipped := 0, 0
+		for _, c := range res.Cells {
+			if c.Skipped != "" {
+				skipped++
+			} else {
+				measured++
+			}
+		}
+		fmt.Fprintf(os.Stderr, "quick: %d cells measured and verified, %d not measured; charts and tables in %s\n", measured, skipped, quickDir)
+		if skipped > 0 {
+			return fmt.Errorf("quick: %d cells were not measured (see above); fix the setup before the full run", skipped)
+		}
+		return nil
+	}
 	if out == published || o.update {
 		if err := renderAll(dir, published); err != nil {
 			return err
@@ -802,14 +875,59 @@ func mainErr(o options) error {
 	return busy
 }
 
-func filesystem(path string) string {
-	var st syscall.Statfs_t
-	if syscall.Statfs(path, &st) != nil {
-		return ""
+func rssMethod() string {
+	if runtime.GOOS != "linux" {
+		return "not measured on " + runtime.GOOS + " (it needs /proc): the RSS fields are 0, and -max-rss-mib is not enforced"
 	}
-	names := map[int64]string{0x01021994: "tmpfs", 0xEF53: "ext2/3/4", 0x58465342: "xfs", 0x9123683E: "btrfs", 0x794C7630: "overlayfs", 0x2FC12FC1: "zfs"}
-	if n := names[int64(st.Type)]; n != "" {
-		return n
+	return "peak resident set size (VmHWM in /proc/<pid>/status, sampled every 5 ms) of the runner process and of the largest process it started"
+}
+
+// summarise checks a results file the way a reviewer would before
+// publishing it, prints one line per finding and fails if there is any.
+func summarise(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
-	return fmt.Sprintf("type 0x%X", int64(st.Type))
+	var res Results
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
+	e := res.Environment
+	fmt.Printf("%s: %d cells; %s, commit %.12s%s; %s; %d CPUs; dedicated %v; load %.1f → %.1f; %.0f s\n", path, len(res.Cells), e.Date, e.Commit,
+		map[bool]string{true: " (dirty)", false: ""}[e.CommitDirty], e.CPUModel, e.Cores, e.Confinement.Dedicated, e.LoadAverageStart, e.LoadAverageEnd, e.DurationSeconds)
+	problems := 0
+	report := func(format string, args ...any) {
+		problems++
+		fmt.Printf("  "+format+"\n", args...)
+	}
+	if e.CommitDirty {
+		report("measured with uncommitted changes in the repository")
+	}
+	if res.Method.RunsPerCell < 3 {
+		report("%d runs per cell (3 or more for published results)", res.Method.RunsPerCell)
+	}
+	for _, c := range res.Cells {
+		switch {
+		case c.Skipped != "":
+			report("%s: not measured: %s", c.key(), c.Skipped)
+			continue
+		case !c.Verified || c.OutputSHA256 == "":
+			report("%s: output not verified", c.key())
+		}
+		if c.Noisy {
+			report("%s: noisy (load %.1f → %.1f)", c.key(), c.LoadAverageBefore, c.LoadAverageAfter)
+		}
+		if c.BatchShortfall {
+			report("%s: batches averaged %.0f items, under 90 %% of maxItems", c.key(), *c.AvgBatchItems)
+		}
+		if c.MedianRecordsPerSec > 0 && (c.Max-c.Min)/c.MedianRecordsPerSec > 0.2 {
+			report("%s: runs spread %.0f%% around the median (min %.0f, max %.0f records/s)", c.key(), 100*(c.Max-c.Min)/c.MedianRecordsPerSec, c.Min, c.Max)
+		}
+	}
+	if problems > 0 {
+		return fmt.Errorf("%d finding(s): measure the affected cells again with -only '<regexp>' -update on an idle machine, or report them", problems)
+	}
+	fmt.Println("  ok: every cell measured and verified; none noisy, short or widely spread")
+	return nil
 }
