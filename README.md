@@ -105,7 +105,7 @@ runner refuses with `E_UNSUPPORTED` rather than pretending.
 | Permissions: declare / grant / refuse | implemented | **not a sandbox**: a granted subprocess is not confined |
 | Run-time validation of items against port schemas | not implemented | off by default in the spec; use `std:validate-schema` |
 | References: local, `std:`, `npm:`, `git:` | implemented | npm and git tested against a fake npm and `file://` repositories only |
-| Registry references and `search` | implemented | against a local index; the default registry URL is not live |
+| Registry references and `search` | implemented | the default registry is `https://openflange.com/index.json` (live); a local index path works offline |
 | `pypi:`, `cran:`, `oci:` references | not implemented | `E_UNSUPPORTED` |
 | Lockfile, `--locked`, integrity | implemented | spec worked example pinned in a test |
 | Portable tests (`openflange test`) | implemented | |

@@ -234,7 +234,9 @@ builtin already reads `stream.Batch` values and controls its own reads.
 | `pipeline.Node.Batch` | the effective settings, in the plan document |
 | `stream.Slicer` | the batcher: a `stream.Reader` whose every `Read` is one batch |
 | `adapter.BatchAdapter` | optional adapter interface; without it a batch-mode pipe is `E_UNSUPPORTED` |
-| `adapter.IO.BatchIn(n)`, `IO.SetSpool` | what an adapter reads; hook to see items as they accumulate |
+| `adapter.IO.BatchIn(n)`, `IO.SetSpool` | what an adapter reads; hook to take items as they accumulate (returning `kept` makes the slicer drop its copy: `stream.SpooledBatch`) |
+| `pipeline.Options.NodeBatch`, `manifest.ParseBatchFlag` | `--batch [node=]maxItems[,maxWaitMs]`: settings addressed to nodes by path, tighten only |
+| `stream.SlicerStats`, `runner.BatchReport` | per-node batch statistics in the run report (`batch`) |
 | `runner.Options.Clock` | injected clock for the `maxWaitMs` timers (tests) |
 
 `stream.Slicer` implements the delivery rule with **two slots**: the batch
@@ -268,7 +270,22 @@ Adapters and batches:
     gets `{"input","output","items"}` lines and answers `{"ok":true}`; a
     command containing `{batch.input}` is started once per batch
     (`runPerBatch`). The files live in a `batch/` subdirectory of the node's
-    private temporary directory, which is removed when `Run` returns.
+    private temporary directory, which is removed when `Run` returns. The
+    spool keeps the items (`kept == true`), so a file-delivery batch exists
+    on disk only: the runner's memory does not grow with `maxItems`
+    (`TestBatchFileDoesNotHoldTheBatchInMemory`: 200,000 records in one
+    batch, heap growth about a seventh of the payload). `batchCheck`
+    refuses file delivery at compile time (`E_UNSUPPORTED`, with the
+    directory and a hint) when `TMPDIR` is missing, not writable or has
+    characters that are unsafe in a command line.
+  - An answer line is split in place (`Item.ValidElements`): the line
+    reader has validated it, and the items share its memory.
+  - On a `windows` input one window frame is one item of a batch.
+- **Usage endpoint** (`endpoints.go`, `/usage`): the loopback session that
+  serves additional ports also accepts usage counters; it is started for a
+  single-port pipe only when the manifest says `implementation.usage:
+  true`. Bodies are size-limited, parsed all-or-nothing and never logged;
+  a bad report is answered with a status code and never fails the node.
 - `cardinality: one-to-one` is checked per batch by the adapter (the runner
   cannot know which outputs answer which batch).
 - `Engine.NewFunc` forces `maxWaitMs: 0` for a batch-mode function-like pipe:

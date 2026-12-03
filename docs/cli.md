@@ -237,6 +237,22 @@ reference is accepted, and manifests with `implementation.type: http`.
   port but also for the **only required** input or output when no
   `--input` / `--output` flag is given (so a pipe with one main output and
   an optional `rejected` output works in a shell pipeline).
+- `--output name=path` and `--report path` **create missing parent
+  directories** (`--output records=out/2026/a.ndjson` works in an empty
+  directory). An output file is created — and truncated — before the run
+  starts.
+- A `script` pipe in `r`, `python` or `node` with several ports reads its
+  **first-declared input** on standard input and writes its **first-declared
+  output** to standard output (pipe specification 8.3); the other enabled
+  ports use the loopback endpoints. `stdin:` / `stdout:` are keys of
+  `executable` implementations only; on a script they are `E_MANIFEST`
+  with a hint. (An `executable` with several ports and no `stdin`/`stdout`
+  binds nothing to that stream.)
+- A standalone pipeline file's inputs are always `records` (pipeline
+  specification 3.6). Feeding one to a `text` input — CSV into
+  `std:csv-decode`, say — is `E_SCHEMA`, and the hint says how to do it:
+  give the pipeline an `OPENFLANGE.md` (`implementation: {type: pipeline}`)
+  that declares the input as `kind: text`.
 - `validate <pipe>` checks a pipe on its own as if the consumer granted what
   the pipe declares, and reports unset required parameters as a note rather
   than an error. `run` applies the real rules.
@@ -250,5 +266,34 @@ reference is accepted, and manifests with `implementation.type: http`.
   (Starlark scripts, executables and interpreter scripts).
 - `inspect` shows a pipe's batch settings and how batches reach it;
   `validate --plan` shows the effective settings of every node (`batch`
-  line; `"batch"` member in `--json`). There is no command-line flag to
-  tighten batch settings for a run: use a pipeline node or a test's `batch`.
+  line; `"batch"` member in `--json`).
+- `--batch [<node>=]<maxItems>[,<maxWaitMs>]` on `run` and `validate`
+  **tightens** batch settings for one invocation (CLI specification 9.1):
+  `--batch 500` or `--batch .=500` for a target pipe that declares batch
+  mode, `--batch tidy=500,100` for the node `tidy` of a pipeline
+  (`outer/inner` for a node inside a subpipeline), `--batch ,50` for the
+  wait alone. It is applied after the node's own `batch` and can only make
+  values smaller: loosening, an unknown node, and a target or node without
+  batch mode are `E_PARAM` (exit status 2). `validate --plan --batch …`
+  shows the result. `test --batch <maxItems>[,<maxWaitMs>]` re-runs a suite
+  at another batch size: it applies to tests without a `batch` of their own
+  whose target declares batch mode, and leaves every other test alone.
+- The run report (`--report`, `run --json`) has a `batch` object for every
+  node that ran in batch mode — `batches`, `maxBatchItems`,
+  `avgBatchItems`, `maxFlushes`, `waitFlushes`, `eofFlushes`,
+  `highWaterItems` (pipeline specification 10) — and `run --verbose` prints
+  it under the node: `batch: 40 batches, avg 500 items (max 500); 40 full,
+  0 wait, 0 eof; high water 1000`. Mostly `wait` flushes mean the producer
+  is the limit, not `maxItems`; see
+  [choosing maxItems and maxWaitMs](performance.md#choosing-maxitems-and-maxwaitms).
+- **Usage counters.** A subprocess pipe reports counters for the run
+  report's `usage` by `POST`ing JSON objects to `usage.url` of
+  `OPENFLANGE_CONFIG` with the configuration's bearer token (CLI
+  specification 5.3). The endpoint exists for every multi-port executable
+  and, for others, when the manifest says `implementation: {…, usage:
+  true}`. Numbers are summed, strings (labels such as a model name) are
+  kept; bodies are never logged. One line `usage {…}` on standard error
+  at the end of the run is still read, for programs that must also work
+  where the endpoint is absent.
+- `openflange test` understands `minLength`, `maxLength` and `pattern` on
+  `text` outputs (test specification 5); `pattern` is RE2.
