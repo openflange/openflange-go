@@ -778,6 +778,9 @@ func TestScriptWithSeveralPortsBindsTheFirst(t *testing.T) {
 	if r.code != 0 || r.stdout != "{\"a\":1}\n{\"a\":2}\n" {
 		t.Fatalf("code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
 	}
+	// the binding is never implicit to the reader: inspect states it
+	in := cli(t, "", "inspect", dir)
+	mustContain(t, "inspect", in.stdout, "stdin ← records", "stdout → kept", "over loopback endpoints: lookup, dropped")
 	// `stdin:` on a script is refused, and the message says what to do
 	write("OPENFLANGE.md", "---\nspec: openflange.org/pipe/v0.1\nid: split\nversion: 0.1.0\ninputs:\n  records: {}\noutputs:\n  kept: {}\n"+
 		"implementation: {type: script, language: python, path: p.py, stdin: records}\npermissions: {subprocess: true}\n"+tail)

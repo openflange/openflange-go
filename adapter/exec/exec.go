@@ -254,17 +254,12 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 	default:
 		return errs.New(errs.Unsupported, "the exec adapter does not handle implementation type %q", im.Type)
 	}
-	p.stdin, p.stdout = im.Stdin, im.Stdout
 	// An executable with several ports and no `stdin`/`stdout` binds none of
 	// them to that standard stream; an interpreter script (pipe specification
-	// 8.3) binds its first-declared input and output.
-	script := im.Type == manifest.ImplScript
-	if p.stdin == "" && (len(m.Inputs) == 1 || (script && len(m.Inputs) > 1)) {
-		p.stdin = m.InputOrder[0]
-	}
-	if p.stdout == "" && (len(m.Outputs) == 1 || (script && len(m.Outputs) > 1)) {
-		p.stdout = m.OutputOrder[0]
-	}
+	// 8.3) binds its first-declared input and output. The others use the
+	// loopback endpoints, and the config document names every port's
+	// transport.
+	p.stdin, p.stdout = m.StdStreams()
 	if p.stdin != "" && m.Inputs[p.stdin].Variadic && n.Inputs[p.stdin].Producers > 1 {
 		return errs.New(errs.Unsupported, "a variadic input cannot be bound to stdin with several producers").
 			WithHint("combine the producers with `std:merge` first")

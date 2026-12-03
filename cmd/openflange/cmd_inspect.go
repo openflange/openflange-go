@@ -239,6 +239,9 @@ func printCard(u *ui, w io.Writer, m *manifest.Manifest, need manifest.Permissio
 	default:
 		fmt.Fprintf(w, "  %s\n", im.Type)
 	}
+	if line := streamBinding(m); line != "" {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
 	fmt.Fprintf(w, "%s\n", bold("PERMISSIONS NEEDED"))
 	perms := permLines(need)
 	if len(perms) == 0 {
@@ -393,4 +396,47 @@ func requiredCount(ports map[string]*manifest.Port) int {
 		}
 	}
 	return n
+}
+
+// streamBinding describes which ports of a subprocess implementation use the
+// standard streams and which the loopback endpoints, e.g. "stdin ← records,
+// stdout → kept; loopback endpoints: lookup, dropped". It is "" for
+// implementations that do not run as a process.
+func streamBinding(m *manifest.Manifest) string {
+	stdin, stdout := m.StdStreams()
+	im := m.Implementation
+	if im.Type != manifest.ImplExecutable && (im.Type != manifest.ImplScript || im.Language == "starlark") {
+		return ""
+	}
+	var parts []string
+	if len(m.InputOrder) > 0 {
+		if stdin == "" {
+			parts = append(parts, "stdin: no port (several inputs, no `stdin` binding)")
+		} else {
+			parts = append(parts, "stdin ← "+stdin)
+		}
+	}
+	if len(m.OutputOrder) > 0 {
+		if stdout == "" {
+			parts = append(parts, "stdout: no port (several outputs, no `stdout` binding)")
+		} else {
+			parts = append(parts, "stdout → "+stdout)
+		}
+	}
+	var rest []string
+	for _, n := range m.InputOrder {
+		if n != stdin {
+			rest = append(rest, n)
+		}
+	}
+	for _, n := range m.OutputOrder {
+		if n != stdout {
+			rest = append(rest, n)
+		}
+	}
+	s := strings.Join(parts, ", ")
+	if len(rest) > 0 {
+		s += "; over loopback endpoints: " + strings.Join(rest, ", ")
+	}
+	return s
 }

@@ -124,6 +124,41 @@ func (m *Manifest) IsFunctionLike() bool {
 		m.Cardinality == CardinalityOneToOne && m.Deterministic
 }
 
+// StdStreams returns the ports a subprocess implementation binds to standard
+// input and standard output ("" = none), following the CLI specification
+// (section 3) and the pipe specification (sections 8.3 and 8.4):
+//   - an `executable` binds the ports its `stdin` and `stdout` name, by
+//     default the sole input and the sole output; with several ports and no
+//     binding, none is bound to that stream;
+//   - a `script` in r, python or node binds its first-declared input and its
+//     first-declared output.
+//
+// Every other enabled port is reached through the loopback endpoints, and the
+// configuration document names each port's transport. For other
+// implementation types both results are "".
+func (m *Manifest) StdStreams() (stdin, stdout string) {
+	im := m.Implementation
+	script := false
+	switch im.Type {
+	case ImplExecutable:
+		stdin, stdout = im.Stdin, im.Stdout
+	case ImplScript:
+		if _, sub := ScriptInterpreters[im.Language]; !sub {
+			return "", ""
+		}
+		script = true
+	default:
+		return "", ""
+	}
+	if stdin == "" && len(m.InputOrder) > 0 && (len(m.InputOrder) == 1 || script) {
+		stdin = m.InputOrder[0]
+	}
+	if stdout == "" && len(m.OutputOrder) > 0 && (len(m.OutputOrder) == 1 || script) {
+		stdout = m.OutputOrder[0]
+	}
+	return stdin, stdout
+}
+
 // Port describes a named input or output.
 type Port struct {
 	Name        string      `json:"-"`
