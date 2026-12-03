@@ -202,6 +202,18 @@ func printCard(u *ui, w io.Writer, m *manifest.Manifest, need manifest.Permissio
 		fmt.Fprintf(w, " — function-like (usable as a scalar function)")
 	}
 	fmt.Fprintln(w)
+	if b := m.Batch; b != nil {
+		how := "one call of `" + m.Implementation.Entrypoint + "` per batch"
+		if m.Implementation.Type != manifest.ImplScript || m.Implementation.Language != "starlark" {
+			how = "delivery lines: one JSON array per line on stdin, one per line on stdout"
+			if in, _, _ := manifest.BatchPlaceholders(m.Implementation.Command); b.File() && in {
+				how = "delivery file: the command is started once per batch with an NDJSON file ({batch.input})"
+			} else if b.File() {
+				how = "delivery file: one NDJSON file per batch, announced on stdin, acknowledged on stdout"
+			}
+		}
+		fmt.Fprintf(w, "  batch mode: %s\n    %s\n", b.String(), how)
+	}
 	if len(m.Requires) > 0 {
 		fmt.Fprintf(w, "  requires features: %s\n", strings.Join(m.Requires, ", "))
 	}

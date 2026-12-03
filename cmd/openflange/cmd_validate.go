@@ -232,6 +232,9 @@ func printPlan(u *ui, w io.Writer, plan *pipeline.Plan, indent string) {
 			}
 			fmt.Fprintf(w, "%s       params  %s\n", indent, strings.Join(kvs, " "))
 		}
+		if n.Batch != nil {
+			fmt.Fprintf(w, "%s       batch   %s\n", indent, n.Batch.String())
+		}
 		for _, name := range sortedPortNames(n.Inputs) {
 			np := n.Inputs[name]
 			key := pipeline.Endpoint{Node: n.ID, Dir: "inputs", Port: name}.Key()
