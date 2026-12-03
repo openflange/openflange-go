@@ -1,0 +1,35 @@
+# requires: Rscript
+spec: openflange.org/test/v0.1
+tests:
+  - name: vectorised tidy over a batch
+    grants: {subprocess: true}
+    inputs:
+      records:
+        values:
+          - {name: " ada ", score: 95}
+          - {name: "bob", score: 70}
+          - {name: "Grace Hopper", score: 80.5}
+    expect:
+      outputs:
+        records:
+          values:
+            - {name: "ADA", score: 95, nameLength: 3, grade: "A"}
+            - {name: "BOB", score: 70, nameLength: 3, grade: "C"}
+            - {name: "GRACE HOPPER", score: 80.5, nameLength: 12, grade: "B"}
+
+  - name: the same output when every record is its own batch
+    grants: {subprocess: true}
+    batch: {maxItems: 1, maxWaitMs: 0}
+    inputs:
+      records:
+        values:
+          - {name: " ada ", score: 95}
+          - {name: "bob", score: 70}
+          - {name: "Grace Hopper", score: 80.5}
+    expect:
+      outputs:
+        records:
+          values:
+            - {name: "ADA", score: 95, nameLength: 3, grade: "A"}
+            - {name: "BOB", score: 70, nameLength: 3, grade: "C"}
+            - {name: "GRACE HOPPER", score: 80.5, nameLength: 12, grade: "B"}

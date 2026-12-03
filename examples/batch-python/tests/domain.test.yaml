@@ -1,0 +1,43 @@
+# requires: python3
+spec: openflange.org/test/v0.1
+tests:
+  - name: adds the domain to every record of a batch
+    grants: {subprocess: true}
+    inputs:
+      records:
+        values:
+          - {id: 1, email: "Alice@Example.COM"}
+          - {id: 2, email: "not-an-address"}
+          - {id: 3, email: "bob@Sub.Example.org"}
+    expect:
+      outputs:
+        records:
+          values:
+            - {id: 1, email: "Alice@Example.COM", domain: "example.com"}
+            - {id: 2, email: "not-an-address", domain: null}
+            - {id: 3, email: "bob@Sub.Example.org", domain: "sub.example.org"}
+
+  - name: the same output with one record per batch
+    grants: {subprocess: true}
+    batch: {maxItems: 1, maxWaitMs: 0}
+    inputs:
+      records:
+        values:
+          - {id: 1, email: "Alice@Example.COM"}
+          - {id: 2, email: "not-an-address"}
+          - {id: 3, email: "bob@Sub.Example.org"}
+    expect:
+      outputs:
+        records:
+          values:
+            - {id: 1, email: "Alice@Example.COM", domain: "example.com"}
+            - {id: 2, email: "not-an-address", domain: null}
+            - {id: 3, email: "bob@Sub.Example.org", domain: "sub.example.org"}
+
+  - name: empty input
+    grants: {subprocess: true}
+    inputs:
+      records: {values: []}
+    expect:
+      outputs:
+        records: {count: 0}

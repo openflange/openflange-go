@@ -1,0 +1,35 @@
+# requires: duckdb
+spec: openflange.org/test/v0.1
+tests:
+  - name: net, tax and gross per order line, in order
+    grants: {subprocess: true}
+    inputs:
+      lines:
+        values:
+          - {id: 1, qty: 2, unitCents: 1250, taxRate: 0.2}
+          - {id: 2, qty: 1, unitCents: 99, taxRate: 0.07}
+          - {id: 3, qty: 10, unitCents: 5, taxRate: 0}
+    expect:
+      outputs:
+        lines:
+          values:
+            - {id: 1, qty: 2, unitCents: 1250, taxRate: 0.2, netCents: 2500, taxCents: 500, grossCents: 3000}
+            - {id: 2, qty: 1, unitCents: 99, taxRate: 0.07, netCents: 99, taxCents: 7, grossCents: 106}
+            - {id: 3, qty: 10, unitCents: 5, taxRate: 0.0, netCents: 50, taxCents: 0, grossCents: 50}
+
+  - name: the same output with two lines per DuckDB process
+    grants: {subprocess: true}
+    batch: {maxItems: 2}
+    inputs:
+      lines:
+        values:
+          - {id: 1, qty: 2, unitCents: 1250, taxRate: 0.2}
+          - {id: 2, qty: 1, unitCents: 99, taxRate: 0.07}
+          - {id: 3, qty: 10, unitCents: 5, taxRate: 0}
+    expect:
+      outputs:
+        lines:
+          values:
+            - {id: 1, qty: 2, unitCents: 1250, taxRate: 0.2, netCents: 2500, taxCents: 500, grossCents: 3000}
+            - {id: 2, qty: 1, unitCents: 99, taxRate: 0.07, netCents: 99, taxCents: 7, grossCents: 106}
+            - {id: 3, qty: 10, unitCents: 5, taxRate: 0.0, netCents: 50, taxCents: 0, grossCents: 50}

@@ -1,0 +1,13 @@
+Package: openflange.example.batch.r
+Title: OpenFlange example: R in batch mode
+Version: 0.1.0
+Description: Pins the R dependencies of lines/tidy.R and file/tidy-file.R. This directory is not an
+    installable R package; the file exists so that the exact versions the
+    example was verified with are recorded in the format R tools understand
+    (for example remotes::install_deps() or renv::install()).
+License: Apache-2.0
+Depends:
+    R (>= 4.5.0)
+Imports:
+    jsonlite (== 2.0.0)
+Config/openflange/verified-with: R 4.5.3 (2026-03-11), jsonlite 2.0.0, linux/amd64, 2026-12-03
