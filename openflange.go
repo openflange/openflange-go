@@ -17,6 +17,8 @@ package openflange
 
 import (
 	"context"
+	"regexp"
+	"runtime/debug"
 
 	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/adapter/composite"
@@ -29,8 +31,55 @@ import (
 	"github.com/openflange/openflange-go/std"
 )
 
-// Version is the version of this implementation.
-const Version = "0.1.0"
+// BaseVersion is the version of this implementation as written in the
+// source: the release the code is prepared for.
+const BaseVersion = "0.0.1"
+
+// Version is the version of this implementation: the module version from
+// the build information when the binary or the importing program was built
+// from a tagged release (`go install …/cmd/openflange@v0.0.1` reports
+// "0.0.1"), otherwise BaseVersion. Development builds — pseudo-versions,
+// "(devel)", modified working trees — report BaseVersion.
+var Version = buildVersion()
+
+const modulePath = "github.com/openflange/openflange-go"
+
+// releaseVersion matches a tagged module version: vMAJOR.MINOR.PATCH with an
+// optional pre-release, but not a pseudo-version (…-yyyymmddhhmmss-abcdef123456)
+// and not a +dirty or other build suffix.
+var releaseVersion = regexp.MustCompile(`^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$`)
+var pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
+
+func buildVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return BaseVersion
+	}
+	return versionFrom(bi)
+}
+
+func versionFrom(bi *debug.BuildInfo) string {
+	mod := &bi.Main
+	if mod.Path != modulePath {
+		mod = nil
+		for _, d := range bi.Deps {
+			if d.Path == modulePath {
+				mod = d
+				if d.Replace != nil {
+					mod = nil // a replaced module is not the release it names
+				}
+				break
+			}
+		}
+	}
+	if mod == nil {
+		return BaseVersion
+	}
+	if m := releaseVersion.FindStringSubmatch(mod.Version); m != nil && !pseudoVersion.MatchString(mod.Version) {
+		return m[1]
+	}
+	return BaseVersion
+}
 
 // Engine is a configured OpenFlange runner.
 type Engine struct {

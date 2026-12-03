@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to openflange-go, the reference implementation of the
+[OpenFlange](https://openflange.org/) specifications, are recorded here. The
+format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions follow [Semantic Versioning](https://semver.org/). Before 1.0.0 any
+release may break the library API, the command line and the file formats.
+
+## [0.0.1] - 2026-12-03
+
+The first tagged release. **Experimental**: it implements draft v0.1
+specifications that are still changing, and is meant for trying OpenFlange
+out, not for production.
+
+### Added
+
+- `openflange` command: `run`, `validate` (with `--plan`), `inspect`,
+  `test`, `init`, `search`, `resolve`, `update`, `serve`, `version
+  --capabilities`, `completion`; `--json` output for tools; `--batch` to
+  tighten batch settings from the command line.
+- Pipes and pipelines: manifests (`OPENFLANGE.md`), standalone and
+  composite pipelines of any depth, parameters with `$param`, `$env`,
+  `$expr` and secrets by reference, permissions that are declared, granted
+  or refused, execution plans, run reports.
+- Implementations: Starlark expressions and scripts (in-process);
+  executables and `r`, `python` and `node` scripts over the CLI protocol,
+  including additional ports over authenticated loopback endpoints and the
+  experimental usage-reporting endpoint; `http` pipes (HTTP Pipe Protocol
+  client); `openflange serve` and package `httpserver` (server).
+- Batch mode (experimental): `batch: {maxItems, maxWaitMs, delivery}` for
+  Starlark (`process_batch`) and subprocess pipes (array lines or NDJSON
+  batch files), with per-node batch statistics in the run report.
+- Standard library: the 28 `std:` pipes of std v0.1, including windows and
+  Arrow IPC conversion.
+- References: local paths, `std:`, `npm:`, `git:`, registry names
+  (default index `https://openflange.com/index.json`), `https://…/pipes/<id>`;
+  lockfile with integrity hashes and `--locked`.
+- Portable tests (`openflange test`), including text assertions
+  (`minLength`, `maxLength`, `pattern`; experimental).
+- Examples under `examples/` (Starlark, R, Python, Node.js, DuckDB, Go,
+  npm, HTTP, language-model routing with mock providers, an ETL job), all
+  run by `scripts/run-examples.sh`.
+- Passes every conformance fixture of the specification repository at the
+  time of the release.
+
+### Known limitations
+
+- Subprocess pipes are **not sandboxed**: `--grant` and `--trusted` are
+  consent, not confinement. Starlark has a step limit but no memory limit.
+- Not implemented (refused with `E_UNSUPPORTED`): `wasm` implementations;
+  `pypi:`, `cran:` and `oci:` references; run-time validation of items
+  against port schemas (use `std:validate-schema`).
+- `std:merge` in `concat` mode over two branches of one upstream stream can
+  stall when the waiting branch's buffer is full.
+- npm and git references are tested against a fake npm registry and
+  `file://` repositories only.
+- Tested on Linux only; process-group handling is Unix-specific.
+- `openflange version` reports the module version when built from a tag
+  (`go install github.com/openflange/openflange-go/cmd/openflange@v0.0.1`)
+  and `0.0.1` for development builds.
+
+[0.0.1]: https://github.com/openflange/openflange-go/releases/tag/v0.0.1

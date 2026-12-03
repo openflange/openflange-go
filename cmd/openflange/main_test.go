@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/openflange/openflange-go"
 )
 
 // The CLI is tested as a real process: exit codes, stdout/stderr separation
@@ -222,7 +224,7 @@ func TestHelp(t *testing.T) {
 
 func TestVersionAndStartup(t *testing.T) {
 	r := cli(t, "", "version")
-	if r.code != 0 || !strings.HasPrefix(r.stdout, "openflange 0.1.0") {
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "openflange "+openflange.Version+" ") {
 		t.Fatalf("%+v", r)
 	}
 	var times []time.Duration

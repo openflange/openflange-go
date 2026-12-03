@@ -122,7 +122,7 @@ for a failed test; `errors` lists test files that could not be loaded.
 ### `version --json`
 
 ```json
-{"version": "0.1.0", "go": "go1.27.1", "os": "linux", "arch": "amd64",
+{"version": "0.0.1", "go": "go1.27.1", "os": "linux", "arch": "amd64",
  "capabilities": {"specs": [], "adapters": [], "builtins": [], "std": [], "features": {}}}
 ```
 

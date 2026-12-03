@@ -109,7 +109,7 @@ runner refuses with `E_UNSUPPORTED` rather than pretending.
 | `pypi:`, `cran:`, `oci:` references | not implemented | `E_UNSUPPORTED` |
 | Lockfile, `--locked`, integrity | implemented | spec worked example pinned in a test |
 | Portable tests (`openflange test`) | implemented | |
-| Conformance fixtures of the spec repository | passing except batch mode | see below; the spec's experimental declared batch mode (`batch:`) is not implemented yet and its fixtures fail |
+| Conformance fixtures of the spec repository | passing | 130 manifests, 88 pipelines, 52 run files (279 tests); see below |
 | Platforms | Linux tested | process-group handling is Unix-only; other systems are untested |
 
 Known limitations:
@@ -127,7 +127,8 @@ Known limitations:
 ## Conformance
 
 ```sh
-go test ./conformance -spec-dir ../spec/conformance -v
+go test ./conformance -v                                  # finds ../spec next to this repository
+go test ./conformance -v -spec-dir "$PWD/../spec/conformance"   # or name it (relative paths are relative to ./conformance)
 ```
 
 runs every manifest, pipeline and run fixture of the specification repository

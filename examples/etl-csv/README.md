@@ -9,7 +9,7 @@ Needs: nothing but `openflange`. Commands run **from this directory** (it is
 its own project: `openflange.yaml` marks the root, so `openflange resolve`
 writes the lockfile here).
 
-Verified with `openflange 0.1.0` built from the openflange-go commit that
+Verified with `openflange 0.0.1` built from the openflange-go commit that
 added this directory (go1.27.1, linux/amd64). Every output below is copied
 from that run; only durations differ between runs. `scripts/run-examples.sh`
 validates the pipes and runs the tests on every change.
