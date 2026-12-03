@@ -963,6 +963,12 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 		if chk.Err != nil {
 			e := errf(chk.Err.Code, pe.path, "%s → %s: %s", pe.from, pe.to, chk.Err.Message)
 			e.Hint = chk.Err.Hint
+			if ext.inferred && pe.from.Node == "" && pe.to.Node != "" && chk.Err.Code == errs.Schema && cons.Kind != stream.Records && cons.Kind != stream.Values {
+				// Inserting a conversion cannot help: there is nothing in
+				// front of an external input to convert.
+				e.Hint = fmt.Sprintf("the inputs of a standalone pipeline file are always `records` (pipeline specification 3.6). To feed it `%s` — a CSV file, for example — "+
+					"make the pipeline a composite pipe: an OPENFLANGE.md next to it with `implementation: {type: pipeline, path: <this file>}` that declares the input as `kind: %s`", cons.Kind, cons.Kind)
+			}
 			c.add(e)
 			continue
 		}

@@ -255,10 +255,14 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 		return errs.New(errs.Unsupported, "the exec adapter does not handle implementation type %q", im.Type)
 	}
 	p.stdin, p.stdout = im.Stdin, im.Stdout
-	if p.stdin == "" && len(m.Inputs) == 1 {
+	// An executable with several ports and no `stdin`/`stdout` binds none of
+	// them to that standard stream; an interpreter script (pipe specification
+	// 8.3) binds its first-declared input and output.
+	script := im.Type == manifest.ImplScript
+	if p.stdin == "" && (len(m.Inputs) == 1 || (script && len(m.Inputs) > 1)) {
 		p.stdin = m.InputOrder[0]
 	}
-	if p.stdout == "" && len(m.Outputs) == 1 {
+	if p.stdout == "" && (len(m.Outputs) == 1 || (script && len(m.Outputs) > 1)) {
 		p.stdout = m.OutputOrder[0]
 	}
 	if p.stdin != "" && m.Inputs[p.stdin].Variadic && n.Inputs[p.stdin].Producers > 1 {

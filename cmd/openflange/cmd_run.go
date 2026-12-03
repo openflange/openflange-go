@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -337,6 +338,10 @@ func runRun(a *app, p *parsed) int {
 			ropts.Outputs[name] = stream.NewEncoder(port.MediaType, pipeWriter{os.Stdout})
 			continue
 		}
+		// missing parent directories are created: `--output records=out/2026/a.ndjson`
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return u.usageError("run", "--output %s: cannot create the directory of %s: %s", name, path, osReason(err))
+		}
 		f, err := os.Create(path)
 		if err != nil {
 			return u.usageError("run", "--output %s: cannot create %s: %s", name, path, osReason(err))
@@ -480,6 +485,7 @@ func runRun(a *app, p *parsed) int {
 		u.printDiagnostics(errs.Flatten(runErr, errs.Runtime), "error")
 	}
 	if path := p.str("report"); path != "" && path != "-" {
+		os.MkdirAll(filepath.Dir(path), 0o755) // a failure shows in Create
 		f, err := os.Create(path)
 		if err != nil {
 			u.errf("%s cannot write the report to %s: %s\n", u.c(cBold+cRed, "error:"), path, osReason(err))

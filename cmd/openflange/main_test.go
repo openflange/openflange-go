@@ -755,3 +755,68 @@ func TestBatchFlag(t *testing.T) {
 		t.Errorf("test --batch x=2: code=%d", bad.code)
 	}
 }
+
+// A script with several ports binds its first-declared input and output to
+// the standard streams (pipe specification 8.3); it used to bind none and
+// emit nothing.
+func TestScriptWithSeveralPortsBindsTheFirst(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is not installed")
+	}
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tail = "---\n# P\n\nImplements the [OpenFlange](https://openflange.org/) specification.\n"
+	write("OPENFLANGE.md", "---\nspec: openflange.org/pipe/v0.1\nid: split\nversion: 0.1.0\ninputs:\n  records: {}\n  lookup: {required: false}\n"+
+		"outputs:\n  kept: {}\n  dropped: {required: false}\nimplementation: {type: script, language: python, path: p.py}\npermissions: {subprocess: true}\n"+tail)
+	write("p.py", "import sys\nfor line in sys.stdin:\n    sys.stdout.write(line)\n")
+	r := cli(t, "{\"a\":1}\n{\"a\":2}\n", "run", dir, "--trusted", "--quiet")
+	if r.code != 0 || r.stdout != "{\"a\":1}\n{\"a\":2}\n" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	// `stdin:` on a script is refused, and the message says what to do
+	write("OPENFLANGE.md", "---\nspec: openflange.org/pipe/v0.1\nid: split\nversion: 0.1.0\ninputs:\n  records: {}\noutputs:\n  kept: {}\n"+
+		"implementation: {type: script, language: python, path: p.py, stdin: records}\npermissions: {subprocess: true}\n"+tail)
+	v := cli(t, "", "validate", dir)
+	if v.code != 2 {
+		t.Fatalf("code=%d stderr=%q", v.code, v.stderr)
+	}
+	mustContain(t, "stdin on a script", v.stderr, "E_MANIFEST", "first-declared input")
+}
+
+// CSV text cannot enter a standalone pipeline file; the hint names the fix.
+func TestStandalonePipelineTextInputHint(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "pipeline.yaml")
+	if err := os.WriteFile(file, []byte("spec: openflange.org/pipeline/v0.1\nnodes:\n  decode:\n    pipe: std:csv-decode\n    inputs: {in: inputs.csv}\noutputs:\n  records: decode.outputs.out\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v := cli(t, "", "validate", file)
+	if v.code != 2 {
+		t.Fatalf("code=%d stderr=%q", v.code, v.stderr)
+	}
+	mustContain(t, "hint", v.stderr, "E_SCHEMA", "standalone pipeline file are always `records`", "kind: text")
+	if strings.Contains(v.stderr, "std:json-format") {
+		t.Errorf("the hint still suggests a conversion that cannot help: %s", v.stderr)
+	}
+}
+
+func TestOutputCreatesParentDirectories(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "a", "b", "out.ndjson")
+	rep := filepath.Join(dir, "reports", "r.json")
+	r := cli(t, "\"A@Example.com\"\n", "run", "std:limit", "--param", "count=1", "--output", "out="+out, "--report", rep)
+	if r.code != 0 {
+		t.Fatalf("code=%d stderr=%q", r.code, r.stderr)
+	}
+	if data, err := os.ReadFile(out); err != nil || len(data) == 0 {
+		t.Errorf("output: %q, %v", data, err)
+	}
+	if _, err := os.Stat(rep); err != nil {
+		t.Error(err)
+	}
+}

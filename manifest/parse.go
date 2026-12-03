@@ -657,7 +657,13 @@ func decodeImplementation(d *safeyaml.Decoder, v any, mf *Manifest) Implementati
 			d.Errf(errs.Manifest, path, "an expression implementation needs exactly one input and one output (found %d and %d); use a script for more ports", len(mf.Inputs), len(mf.Outputs))
 		}
 	case ImplScript:
-		d.Known(m, path, true, "type", "language", "path", "entrypoint", "usage")
+		d.Known(m, path, true, "type", "language", "path", "entrypoint", "usage", "stdin", "stdout")
+		for _, key := range []string{"stdin", "stdout"} {
+			if _, ok := m[key]; ok {
+				d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, safeyaml.Join(path, key), "`%s` is a key of `executable` implementations; a script has no such binding", key).
+					WithHint("a script in r, python or node reads its first-declared input on standard input and writes its first-declared output to standard output (pipe specification 8.3): declare that port first, or use `type: executable` with `command`, `stdin` and `stdout`"))
+			}
+		}
 		im.Language = d.Str(m, path, "language")
 		im.Usage = d.Bool(m, path, "usage", false)
 		if _, sub := ScriptInterpreters[im.Language]; im.Usage && !sub {
