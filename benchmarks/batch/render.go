@@ -108,6 +108,17 @@ func tables(res *Results) string {
 	fmt.Fprintf(&b, "\nMeasured %s on commit `%.12s`%s — %s, %d logical CPUs, %.1f GiB RAM, %s (%s)%s; 1-minute load average %.1f at the start and %.1f at the end. ",
 		e.Date[:10], e.Commit, map[bool]string{true: " (with uncommitted changes)", false: ""}[e.CommitDirty], e.CPUModel, e.Cores, e.RAMGiB, e.OS, e.Kernel,
 		map[bool]string{true: ", virtualised", false: ""}[e.Virtualised != ""], e.LoadAverageStart, e.LoadAverageEnd)
+	if c := e.Confinement; c.Dedicated {
+		b.WriteString("The benchmark ran unconfined (`-dedicated`). ")
+	} else {
+		fmt.Fprintf(&b, "**The benchmark and everything it started were pinned to %d CPUs (`taskset -c %s`) at `nice %d`%s, with `GOMAXPROCS=%s`**, so that a shared machine stays usable: "+
+			"absolute numbers are lower than the same machine would give unconfined, and runtimes that use several threads (DuckDB, the runner itself) are held back most. ",
+			c.CPUCount, c.CPUs, c.Nice, map[bool]string{true: " and idle I/O priority", false: ""}[c.IOClass != ""], c.GOMAXPROCS)
+		if noisy := countNoisy(res); noisy > 0 {
+			fmt.Fprintf(&b, "**%d of %d cells are marked † (noisy):** the machine's load average was above %.0f around them%s, so other work competed for the CPUs; read them as rough. ",
+				noisy, len(res.Cells), c.MaxLoad, map[bool]string{true: " (the run was started with `-ignore-load`)", false: ""}[c.LoadIgnored])
+		}
+	}
 	fmt.Fprintf(&b, "%s; %s; R %s with jsonlite %s; Python %s; Node.js %s; DuckDB %s. Batch files in `%s` (%s). %d runs per cell.\n\n",
 		e.OpenFlange, e.Go, strings.TrimPrefix(e.R, "R version "), e.Jsonlite, e.Python, e.Node, e.DuckDB, e.TmpDir, e.TmpFS, res.Method.RunsPerCell)
 
@@ -128,7 +139,7 @@ func tables(res *Results) string {
 				continue
 			}
 			any = any || s != 0
-			cellsOut = append(cellsOut, rate(c.MedianRecordsPerSec))
+			cellsOut = append(cellsOut, rate(c.MedianRecordsPerSec)+dagger(c))
 		}
 		if !any {
 			return ""
@@ -152,9 +163,10 @@ func tables(res *Results) string {
 
 	b.WriteString("### Every cell\n\n")
 	b.WriteString("`n` is the number of records of the run (the first `n` of the dataset); min–max are the slowest and fastest of the runs; " +
-		"“avg batch” is the mean batch size the run report recorded; RSS is the peak resident set size of the runner and of the largest process it started.\n\n")
-	b.WriteString("| Scenario | Runtime | Mode | maxItems | n | median records/s | min – max | median wall s | avg batch | runner RSS MiB | child RSS MiB |\n")
-	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n")
+		"“avg batch” is the mean batch size the run report recorded; RSS is the peak resident set size of the runner and of the largest process it started; " +
+		"load is the machine's 1-minute load average before and after the cell (†: above the limit).\n\n")
+	b.WriteString("| Scenario | Runtime | Mode | maxItems | n | median records/s | min – max | median wall s | avg batch | runner RSS MiB | child RSS MiB | load |\n")
+	b.WriteString("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n")
 	for i := range res.Cells {
 		c := &res.Cells[i]
 		mi, avg, child := "—", "—", "—"
@@ -162,7 +174,7 @@ func tables(res *Results) string {
 			mi = thousands(float64(*c.MaxItems))
 		}
 		if c.Skipped != "" {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | — | not measured: %s | | | | | |\n", c.Scenario, runtimeNames[c.Runtime], c.Mode, mi, c.Skipped)
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | — | not measured: %s | | | | | | |\n", c.Scenario, runtimeNames[c.Runtime], c.Mode, mi, c.Skipped)
 			continue
 		}
 		if c.AvgBatchItems != nil {
@@ -174,11 +186,40 @@ func tables(res *Results) string {
 		if c.ChildPeakRssMiB != nil {
 			child = fmt.Sprintf("%.0f", *c.ChildPeakRssMiB)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s – %s | %.2f | %s | %.0f | %s |\n", c.Scenario, runtimeNames[c.Runtime], c.Mode, mi, thousands(float64(c.N)),
-			rate(c.MedianRecordsPerSec), rate(c.Min), rate(c.Max), c.MedianWallSeconds, avg, c.RunnerPeakRssMiB, child)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s – %s | %.2f | %s | %.0f | %s | %.1f → %.1f%s |\n", c.Scenario, runtimeNames[c.Runtime], c.Mode, mi, thousands(float64(c.N)),
+			rate(c.MedianRecordsPerSec), rate(c.Min), rate(c.Max), c.MedianWallSeconds, avg, c.RunnerPeakRssMiB, child, c.LoadAverageBefore, c.LoadAverageAfter, dagger(c))
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+func dagger(c *Cell) string {
+	if c.Noisy {
+		return " †"
+	}
+	return ""
+}
+
+func countNoisy(res *Results) (n int) {
+	for i := range res.Cells {
+		if res.Cells[i].Noisy {
+			n++
+		}
+	}
+	return n
+}
+
+// footnote is the line under a chart that says where the numbers come from.
+func footnote(res *Results) string {
+	e := res.Environment
+	s := fmt.Sprintf("One shared virtual machine, %s; %d runs per cell", e.Date[:10], res.Method.RunsPerCell)
+	if !e.Confinement.Dedicated {
+		s += fmt.Sprintf("; benchmark pinned to %d of %d CPUs at lowest priority", e.Confinement.CPUCount, e.Cores)
+	}
+	if n := countNoisy(res); n > 0 {
+		s += fmt.Sprintf("; %d of %d cells measured on a busy machine", n, len(res.Cells))
+	}
+	return s + ". Not a claim about other hardware."
 }
 
 // ---- charts ---------------------------------------------------------------------
@@ -481,7 +522,7 @@ func throughputChart(res *Results, th theme) string {
 	pl.draw(s)
 	pr.draw(s)
 	fmt.Fprintf(s, `<text x="%d" y="%d" text-anchor="middle" fill="%s" font-size="11" transform="rotate(-90 %d %d)">records per second</text>`+"\n", 16, 257, th.text2, 16, 257)
-	s.text(16, h-10, "start", th.text2, 11, "", fmt.Sprintf("One machine (%d logical CPUs, shared, virtualised), %s; %d runs per cell. Not a claim about other hardware.", res.Environment.Cores, res.Environment.Date[:10], res.Method.RunsPerCell))
+	s.text(16, h-10, "start", th.text2, 11, "", footnote(res))
 	s.WriteString("</svg>\n")
 	return s.String()
 }
@@ -509,7 +550,7 @@ func slowCallChart(res *Results, th theme) string {
 	p := &panel{x: 62, y: 112, w: 800, h: 240, title: "", sizes: []int{1, 10, 100, 1_000, 10_000}, ymin: lo, ymax: hi, gutter: 90, series: []series{sr}, ref: ref, valueLabels: true, labelRoom: 30}
 	p.draw(s)
 	fmt.Fprintf(s, `<text x="%d" y="%d" text-anchor="middle" fill="%s" font-size="11" transform="rotate(-90 %d %d)">records per second</text>`+"\n", 16, 232, th.text2, 16, 232)
-	s.text(16, h-10, "start", th.text2, 11, "", fmt.Sprintf("One machine (%d logical CPUs, shared, virtualised), %s; %d runs per cell. Not a claim about other hardware.", res.Environment.Cores, res.Environment.Date[:10], res.Method.RunsPerCell))
+	s.text(16, h-10, "start", th.text2, 11, "", footnote(res))
 	s.WriteString("</svg>\n")
 	return s.String()
 }

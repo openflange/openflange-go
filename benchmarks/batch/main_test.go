@@ -41,11 +41,11 @@ func TestRenderFromResults(t *testing.T) {
 	n, avg := 100, 100.0
 	res := &Results{Environment: Environment{Date: "2026-01-01T00:00:00Z", Commit: "0123456789abcdef"}, Method: Method{RunsPerCell: 3}, Cells: []Cell{
 		{Scenario: "tidy", Runtime: "python", Mode: "none", N: 1000, Runs: []Run{{}}, MedianRecordsPerSec: 1234.5, Min: 1200, Max: 1300},
-		{Scenario: "tidy", Runtime: "python", Mode: "lines", MaxItems: &n, N: 1000, Runs: []Run{{}}, MedianRecordsPerSec: 98765, Min: 90000, Max: 99000, AvgBatchItems: &avg},
+		{Scenario: "tidy", Runtime: "python", Mode: "lines", MaxItems: &n, N: 1000, Runs: []Run{{}}, MedianRecordsPerSec: 98765, Min: 90000, Max: 99000, AvgBatchItems: &avg, Noisy: true},
 		{Scenario: "tidy", Runtime: "r", Mode: "none", Skipped: "Rscript is not on PATH"},
 	}}
 	md := tables(res)
-	for _, want := range []string{"| Python | `lines` | 1,230 | — | — | 98,800 |", "not measured: Rscript is not on PATH"} {
+	for _, want := range []string{"| Python | `lines` | 1,230 | — | — | 98,800 † |", "not measured: Rscript is not on PATH"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("the tables lack %q:\n%s", want, md)
 		}

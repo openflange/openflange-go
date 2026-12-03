@@ -10,6 +10,12 @@
 //	go run ./benchmarks/batch -render          # only redraw charts and table from results.json
 //	go run ./benchmarks/batch -only 'r/|slow'  # measure some cells (results go to a scratch file unless -out is given)
 //
+// The runner is safe to start on a shared machine: by default it confines
+// itself and everything it starts to two CPUs at the lowest CPU and I/O
+// priority, keeps its files out of /tmp, stops a run that exceeds a memory
+// or time limit, and waits for the machine to be quiet (limits.go). On a
+// machine of your own, -dedicated lifts that.
+//
 // Every run's output is hashed and compared with a reference implementation
 // before its time is accepted. See README.md in this directory.
 package main
@@ -66,6 +72,8 @@ type Environment struct {
 	Python      string  `json:"python,omitempty"`
 	Node        string  `json:"node,omitempty"`
 	DuckDB      string  `json:"duckdb,omitempty"`
+	// Confinement says how the benchmark was held back (limits.go).
+	Confinement Confinement `json:"confinement"`
 	// Load averages (1 minute) of the machine when the run started and
 	// ended: other work on a shared machine shows here.
 	LoadAverageStart float64 `json:"loadAverageStart"`
@@ -112,6 +120,17 @@ type Cell struct {
 	Pipe     string `json:"pipe"`
 	Note     string `json:"note,omitempty"`
 	Skipped  string `json:"skipped,omitempty"`
+	// MeasuredAgain is set when the cell was measured again after the full
+	// run (-update), for example because something else disturbed it.
+	MeasuredAgain string `json:"measuredAgain,omitempty"`
+
+	// LoadAverageBefore and LoadAverageAfter are the machine's 1-minute load
+	// averages around the cell; Noisy says that one of them was above the
+	// limit (Confinement.MaxLoad), so other work competed with this cell.
+	LoadAverageBefore float64 `json:"loadAverageBefore"`
+	LoadAverageAfter  float64 `json:"loadAverageAfter"`
+	Noisy             bool    `json:"noisy"`
+	CellSeconds       float64 `json:"cellSeconds"`
 
 	N                   int      `json:"n"`
 	Runs                []Run    `json:"runs"`
@@ -166,20 +185,20 @@ func cells() []Cell {
 var needs = map[string]string{"r": "Rscript", "python": "python3", "node": "node", "duckdb": "duckdb"}
 
 // ladder is the set of dataset sizes a cell may be measured with.
-var ladder = []int{1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000}
+var ladder = []int{1_000, 2_000, 3_000, 5_000, 7_500, 10_000, 15_000, 20_000, 30_000, 50_000, 75_000, 100_000, 150_000, 200_000, 300_000, 500_000, 750_000, 1_000_000}
 
 // ---- measuring ------------------------------------------------------------------
 
 type bench struct {
 	openflange string
 	pipes      string
-	work       string
+	work       string // emptied after every cell
 	runs       int
 	minSeconds float64
 	maxN       int
 	fixedN     int
+	lim        limits
 	data       map[int]dataFile
-	logf       func(string, ...any)
 }
 
 type dataFile struct {
@@ -201,12 +220,36 @@ func (b *bench) dataset(n int) (dataFile, error) {
 	return d, nil
 }
 
+// clean empties the working directory: nothing of a cell outlives it.
+func (b *bench) clean() error {
+	b.data = map[int]dataFile{}
+	entries, err := os.ReadDir(b.work)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() == "bin" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(b.work, e.Name())); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(filepath.Join(b.work, "tmp"), 0o700)
+}
+
 type runInfo struct {
 	Run
 	batches *int
 	avg     *float64
 	sha     string
 }
+
+// errLimit is a run that was stopped by a limit: the cell is recorded as
+// not measured and the benchmark goes on.
+type errLimit struct{ msg string }
+
+func (e *errLimit) Error() string { return e.msg }
 
 // once runs the cell's pipe over the first n records, verifies the output
 // against the reference and returns the measurements.
@@ -228,15 +271,20 @@ func (b *bench) once(c *Cell, n int) (runInfo, error) {
 	cmd := exec.Command(b.openflange, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	cmd.Env = append(os.Environ(), "NO_COLOR=1", "TMPDIR="+filepath.Join(b.work, "tmp"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so that a limit can stop the pipe's processes too
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return info, err
 	}
-	rss := sampleRSS(cmd.Process.Pid)
+	rss := watch(cmd.Process.Pid, b.lim)
 	werr := cmd.Wait()
 	wall := time.Since(start)
-	runner, child := rss.stop()
+	runner, child, stopped := rss.stop()
+	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // whatever is left of the group
+	if stopped != "" {
+		return info, &errLimit{stopped}
+	}
 	if werr != nil {
 		return info, fmt.Errorf("openflange %s: %v\n%s", strings.Join(args, " "), werr, tail(stderr.String(), 2000))
 	}
@@ -274,9 +322,16 @@ func (b *bench) once(c *Cell, n int) (runInfo, error) {
 	return info, nil
 }
 
-// measure calibrates the dataset size of a cell so that one run takes at
-// least minSeconds (where the largest dataset allows), then times it.
+// measure calibrates the dataset size of a cell so that one run takes about
+// minSeconds (where the largest dataset allows), then times it.
 func (b *bench) measure(c *Cell) error {
+	started := time.Now()
+	c.LoadAverageBefore = loadAverage()
+	defer func() {
+		c.LoadAverageAfter = loadAverage()
+		c.Noisy = b.lim.MaxLoad > 0 && math.Max(c.LoadAverageBefore, c.LoadAverageAfter) > b.lim.MaxLoad
+		c.CellSeconds = round(time.Since(started).Seconds(), 1)
+	}()
 	n := ladder[0]
 	if b.fixedN > 0 {
 		n = b.fixedN
@@ -289,7 +344,8 @@ func (b *bench) measure(c *Cell) error {
 			if info.WallSeconds >= b.minSeconds || n >= b.maxN {
 				break
 			}
-			want := float64(n) * b.minSeconds * 1.3 / math.Max(info.WallSeconds, 0.02)
+			// the smallest size that should take minSeconds, with a quarter to spare
+			want := float64(n) * b.minSeconds * 1.25 / math.Max(info.WallSeconds, 0.02)
 			next := b.maxN
 			for _, l := range ladder {
 				if l > n && float64(l) >= want && l <= b.maxN {
@@ -351,85 +407,6 @@ func tail(s string, n int) string {
 	return s
 }
 
-// ---- peak RSS -------------------------------------------------------------------
-
-// rssSampler polls /proc every few milliseconds for the peak resident set
-// size (VmHWM) of the runner and of its descendants. VmHWM is itself a
-// high-water mark, so only what a process gains in its last milliseconds, or a
-// child that lives shorter than the polling interval, can be missed.
-type rssSampler struct {
-	stopc chan struct{}
-	done  chan struct{}
-	run   float64 // MiB
-	child float64
-}
-
-func sampleRSS(pid int) *rssSampler {
-	s := &rssSampler{stopc: make(chan struct{}), done: make(chan struct{})}
-	go func() {
-		defer close(s.done)
-		t := time.NewTicker(5 * time.Millisecond)
-		defer t.Stop()
-		for {
-			if v := vmHWM(pid); v > s.run {
-				s.run = v
-			}
-			for _, c := range descendants(pid, 0) {
-				if v := vmHWM(c); v > s.child {
-					s.child = v
-				}
-			}
-			select {
-			case <-s.stopc:
-				return
-			case <-t.C:
-			}
-		}
-	}()
-	return s
-}
-
-func (s *rssSampler) stop() (runner, child float64) {
-	close(s.stopc)
-	<-s.done
-	return s.run, s.child
-}
-
-func vmHWM(pid int) float64 {
-	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if rest, ok := strings.CutPrefix(line, "VmHWM:"); ok {
-			kb, _ := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "kB")), 64)
-			return kb / 1024
-		}
-	}
-	return 0
-}
-
-func descendants(pid, depth int) []int {
-	if depth > 4 {
-		return nil
-	}
-	var out []int
-	tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
-	for _, t := range tasks {
-		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, t.Name()))
-		if err != nil {
-			continue
-		}
-		for _, f := range strings.Fields(string(raw)) {
-			if c, err := strconv.Atoi(f); err == nil {
-				out = append(out, c)
-				out = append(out, descendants(c, depth+1)...)
-			}
-		}
-	}
-	return out
-}
-
 // ---- environment ------------------------------------------------------------------
 
 func output(name string, args ...string) string {
@@ -457,7 +434,7 @@ func loadAverage() float64 {
 }
 
 func environment(root, openflange string) Environment {
-	e := Environment{Date: time.Now().UTC().Format(time.RFC3339), Cores: runtime.NumCPU(), Go: runtime.Version(), TmpDir: os.TempDir(),
+	e := Environment{Date: time.Now().UTC().Format(time.RFC3339), Cores: runtime.NumCPU(), Go: runtime.Version(),
 		LoadAverageStart: loadAverage()}
 	e.Commit = output("git", "-C", root, "rev-parse", "HEAD")
 	e.CommitDirty = output("git", "-C", root, "status", "--porcelain", "--untracked-files=no") != ""
@@ -481,14 +458,6 @@ func environment(root, openflange string) Environment {
 		}
 	}
 	e.Kernel = output("uname", "-sr")
-	var st syscall.Statfs_t
-	if syscall.Statfs(os.TempDir(), &st) == nil {
-		names := map[int64]string{0x01021994: "tmpfs", 0xEF53: "ext2/3/4", 0x58465342: "xfs", 0x9123683E: "btrfs", 0x794C7630: "overlayfs", 0x2FC12FC1: "zfs"}
-		e.TmpFS = names[int64(st.Type)]
-		if e.TmpFS == "" {
-			e.TmpFS = fmt.Sprintf("type 0x%X", int64(st.Type))
-		}
-	}
 	e.OpenFlange = firstLine(output(openflange, "version"))
 	e.R = output("Rscript", "--vanilla", "-e", `cat(R.version.string)`)
 	e.Jsonlite = output("Rscript", "--vanilla", "-e", `cat(as.character(packageVersion("jsonlite")))`)
@@ -517,51 +486,72 @@ func repoRoot() (string, error) {
 	}
 }
 
+type options struct {
+	render, update        bool
+	out, only, openflange string
+	runs, maxN, fixedN    int
+	minSeconds            float64
+	lim                   limits
+}
+
 func main() {
-	var (
-		render     = flag.Bool("render", false, "do not measure: redraw the charts and the README table from results.json")
-		out        = flag.String("out", "", "where to write the results (default: benchmarks/batch/results.json for a full run, a scratch file with -only or -n)")
-		only       = flag.String("only", "", "measure only the cells whose key (scenario/runtime/mode/maxItems) matches this regular expression")
-		runs       = flag.Int("runs", 3, "timed runs per cell (at least 3 for published results)")
-		minSeconds = flag.Float64("min-seconds", 2, "choose each cell's dataset size so that one run takes at least this long, where the largest dataset allows")
-		maxN       = flag.Int("max-n", maxRecords, "largest dataset size")
-		fixedN     = flag.Int("n", 0, "use this dataset size for every cell instead of calibrating")
-		openflange = flag.String("openflange", "", "the openflange binary to measure (default: build ./cmd/openflange)")
-	)
+	var o options
+	flag.BoolVar(&o.render, "render", false, "do not measure: redraw the charts and the README table from results.json")
+	flag.StringVar(&o.out, "out", "", "where to write the results (default: benchmarks/batch/results.json for a full run, a scratch file with -only or -n)")
+	flag.StringVar(&o.only, "only", "", "measure only the cells whose key (scenario/runtime/mode/maxItems) matches this regular expression")
+	flag.IntVar(&o.runs, "runs", 3, "timed runs per cell (3 for published results; more than 3 only with -dedicated)")
+	flag.Float64Var(&o.minSeconds, "min-seconds", 2, "choose each cell's dataset size so that one run takes about this long, where the largest dataset allows")
+	flag.IntVar(&o.maxN, "max-n", maxRecords, "largest dataset size")
+	flag.IntVar(&o.fixedN, "n", 0, "use this dataset size for every cell instead of calibrating")
+	flag.StringVar(&o.openflange, "openflange", "", "the openflange binary to measure (default: build ./cmd/openflange)")
+	flag.BoolVar(&o.update, "update", false, "with -only: measure those cells again and replace them in results.json")
+	o.lim.flags()
 	flag.Parse()
-	if err := mainErr(*render, *out, *only, *runs, *minSeconds, *maxN, *fixedN, *openflange); err != nil {
+	if err := mainErr(o); err != nil {
 		fmt.Fprintln(os.Stderr, "batch benchmark:", err)
 		os.Exit(1)
 	}
 }
 
-func mainErr(render bool, out, only string, runs int, minSeconds float64, maxN, fixedN int, openflange string) error {
+func mainErr(o options) error {
 	root, err := repoRoot()
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(root, "benchmarks", "batch")
 	published := filepath.Join(dir, "results.json")
-	if render {
+	if o.render {
 		return renderAll(dir, published)
 	}
-	if maxN > maxRecords || maxN < ladder[0] || runs < 1 || fixedN > maxRecords {
+	if o.maxN > maxRecords || o.maxN < ladder[0] || o.runs < 1 || o.fixedN > maxRecords {
 		return fmt.Errorf("-max-n and -n are at most %d and -runs at least 1", maxRecords)
 	}
-	partial := only != "" || fixedN > 0 || maxN != maxRecords || runs < 3
-	work, err := os.MkdirTemp("", "openflange-bench-")
+	if o.runs > 3 && !o.lim.Dedicated {
+		return errors.New("more than 3 runs per cell only with -dedicated: on a shared machine the benchmark keeps its footprint small")
+	}
+	partial := o.only != "" || o.fixedN > 0 || o.maxN != maxRecords || o.runs < 3
+	if o.update && (o.only == "" || o.fixedN > 0 || o.maxN != maxRecords || o.runs < 3 || o.out != "") {
+		return errors.New("-update needs -only and no -n, -max-n, -out or fewer than 3 runs")
+	}
+	// From here on this process and everything it starts are confined.
+	if err := o.lim.confine(); err != nil {
+		return err
+	}
+	work, err := o.lim.workDir()
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
+	out := o.out
 	if out == "" {
 		out = published
-		if partial {
-			out = filepath.Join(os.TempDir(), "openflange-batch-benchmark-partial.json")
+		if partial && !o.update {
+			out = filepath.Join(filepath.Dir(work), "partial-results.json")
 		}
 	}
+	openflange := o.openflange
 	if openflange == "" {
-		openflange = filepath.Join(work, "openflange")
+		openflange = filepath.Join(work, "bin", "openflange")
 		build := exec.Command("go", "build", "-o", openflange, "./cmd/openflange")
 		build.Dir = root
 		if msg, err := build.CombinedOutput(); err != nil {
@@ -569,25 +559,30 @@ func mainErr(render bool, out, only string, runs int, minSeconds float64, maxN, 
 		}
 	}
 	var filter *regexp.Regexp
-	if only != "" {
-		if filter, err = regexp.Compile(only); err != nil {
+	if o.only != "" {
+		if filter, err = regexp.Compile(o.only); err != nil {
 			return err
 		}
 	}
-	b := &bench{openflange: openflange, pipes: filepath.Join(dir, "pipes"), work: work, runs: runs, minSeconds: minSeconds, maxN: maxN, fixedN: fixedN,
-		data: map[int]dataFile{}}
+	b := &bench{openflange: openflange, pipes: filepath.Join(dir, "pipes"), work: work, runs: o.runs, minSeconds: o.minSeconds, maxN: o.maxN, fixedN: o.fixedN, lim: o.lim}
+	if err := b.clean(); err != nil {
+		return err
+	}
 	g := newGenerator()
 	example := g.next()
 	_, size, err := writeDataset(filepath.Join(work, "probe.ndjson"), 10_000)
 	if err != nil {
 		return err
 	}
-	res := &Results{Schema: resultsSchema, Environment: environment(root, openflange),
+	environ := environment(root, openflange)
+	environ.TmpDir, environ.TmpFS = work, filesystem(work)
+	environ.Confinement = o.lim.describe()
+	res := &Results{Schema: resultsSchema, Environment: environ,
 		Dataset: Dataset{Generator: "benchmarks/batch/data.go (math/rand/v2 PCG); a cell with n records reads the first n",
 			Seed: []int{datasetSeed1, datasetSeed2}, RecordExample: example.input(), OutputExample: example.tidy(),
 			Transformation: "name: trimmed and upper-cased; nameLength: its length; total: qty × unitCents; tier: A from 500,000, B from 50,000, otherwise C",
 			MaxRecords:     maxRecords, BytesPerRecord: int(size / 10_000)},
-		Method: Method{RunsPerCell: runs, MinSecondsTarget: minSeconds,
+		Method: Method{RunsPerCell: o.runs, MinSecondsTarget: o.minSeconds,
 			Timing:       "wall-clock time of one `openflange run <pipe> --input records=<file> --output records=<file>` process from start to exit: runner start, interpreter start, reading, the pipe, writing; recordsPerSec = n / wallSeconds",
 			Verification: "the SHA-256 of every run's output file equals that of the reference implementation's output for the same n (benchmarks/batch/data.go), byte for byte",
 			RSS:          "peak resident set size (VmHWM in /proc/<pid>/status, sampled every 5 ms) of the runner process and of the largest process it started"}}
@@ -596,23 +591,65 @@ func mainErr(render bool, out, only string, runs int, minSeconds float64, maxN, 
 		if filter != nil && !filter.MatchString(c.key()) {
 			continue
 		}
+		skip := func(why string) {
+			c.Skipped, c.Runs = why, []Run{}
+			fmt.Fprintf(os.Stderr, "%-36s NOT MEASURED: %s\n", c.key(), why)
+		}
 		if tool := needs[c.Runtime]; tool != "" {
 			if _, err := exec.LookPath(tool); err != nil {
-				c.Skipped = tool + " is not on PATH"
-				c.Runs = []Run{}
+				skip(tool + " is not on PATH")
 				res.Cells = append(res.Cells, c)
-				fmt.Fprintf(os.Stderr, "%-36s SKIPPED: %s\n", c.key(), c.Skipped)
 				continue
 			}
 		}
-		if err := b.measure(&c); err != nil {
+		// every cell starts on a quiet machine, or says that it did not
+		if err := o.lim.waitForQuiet(); err != nil {
 			return err
 		}
+		err := b.measure(&c)
+		if cerr := b.clean(); cerr != nil {
+			return cerr
+		}
+		var lim *errLimit
+		switch {
+		case errors.As(err, &lim):
+			skip(lim.msg)
+		case err != nil:
+			return err
+		default:
+			fmt.Fprintf(os.Stderr, "%-36s n=%-8d %12.0f records/s  (min %.0f, max %.0f; %.2f s per run, cell %.0f s, load %.1f → %.1f%s)\n", c.key(), c.N, c.MedianRecordsPerSec, c.Min, c.Max,
+				c.MedianWallSeconds, c.CellSeconds, c.LoadAverageBefore, c.LoadAverageAfter, map[bool]string{true: ", NOISY", false: ""}[c.Noisy])
+		}
+		if o.update {
+			c.MeasuredAgain = time.Now().UTC().Format(time.RFC3339)
+		}
 		res.Cells = append(res.Cells, c)
-		fmt.Fprintf(os.Stderr, "%-36s n=%-8d %12.0f records/s  (min %.0f, max %.0f; %.2f s)\n", c.key(), c.N, c.MedianRecordsPerSec, c.Min, c.Max, c.MedianWallSeconds)
 	}
-	res.Environment.LoadAverageEnd = loadAverage()
-	res.Environment.DurationSeconds = round(time.Since(started).Seconds(), 0)
+	if o.update {
+		raw, err := os.ReadFile(published)
+		if err != nil {
+			return err
+		}
+		var old Results
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return err
+		}
+		for _, c := range res.Cells {
+			found := false
+			for i := range old.Cells {
+				if old.Cells[i].key() == c.key() {
+					old.Cells[i], found = c, true
+				}
+			}
+			if !found {
+				return fmt.Errorf("%s is not in %s", c.key(), published)
+			}
+		}
+		res, out = &old, published // environment and date stay those of the full run
+	} else {
+		res.Environment.LoadAverageEnd = loadAverage()
+		res.Environment.DurationSeconds = round(time.Since(started).Seconds(), 0)
+	}
 	raw, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err
@@ -625,4 +662,16 @@ func mainErr(render bool, out, only string, runs int, minSeconds float64, maxN, 
 		return renderAll(dir, published)
 	}
 	return nil
+}
+
+func filesystem(path string) string {
+	var st syscall.Statfs_t
+	if syscall.Statfs(path, &st) != nil {
+		return ""
+	}
+	names := map[int64]string{0x01021994: "tmpfs", 0xEF53: "ext2/3/4", 0x58465342: "xfs", 0x9123683E: "btrfs", 0x794C7630: "overlayfs", 0x2FC12FC1: "zfs"}
+	if n := names[int64(st.Type)]; n != "" {
+		return n
+	}
+	return fmt.Sprintf("type 0x%X", int64(st.Type))
 }
