@@ -31,6 +31,7 @@ var resolveFlags = []flagDef{
 	{name: "locked", help: "require every reference in openflange.lock.yaml with matching integrity; no network"},
 	{name: "offline", help: "never use the network to resolve references"},
 	{name: "registry", arg: "url|path", def: "$OPENFLANGE_REGISTRY", help: "registry index for <publisher>/<name> references"},
+	{name: "credential", arg: "host[:port]=ENV_NAME", repeat: true, help: "bearer token for a remote pipe server, read from the named environment variable (never a value on the command line)"},
 }
 
 var cmdRun = &command{
@@ -169,7 +170,7 @@ func runRun(a *app, p *parsed) int {
 	defer stop()
 	signal.Ignore(syscall.SIGPIPE)
 
-	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry")})
+	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry"), credentials: p.vals["credential"]})
 	if err != nil {
 		return a.fail("run", err)
 	}

@@ -52,7 +52,7 @@ func New() *Engine {
 	reg.Register(exec.New())
 	reg.Register(composite.New())
 	reg.Register(httppipe.New())
-	reg.SetFeature("cli-endpoints", true) // additional ports of executables over loopback HTTP
+	reg.SetFeature("multi-port", true)  // additional ports of executables over loopback HTTP
 	reg.SetFeature("http-client", true)   // `type: http` pipes and https:// pipe references
 	reg.SetFeature("http-server", true)   // package httpserver / `openflange serve`
 	return &Engine{Registry: reg, Resolver: &pipeline.BasicResolver{Registry: reg}}

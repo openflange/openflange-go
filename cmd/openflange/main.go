@@ -9,11 +9,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
 	openflange "github.com/openflange/openflange-go"
+	"github.com/openflange/openflange-go/adapter/httppipe"
 	"github.com/openflange/openflange-go/errs"
 	"github.com/openflange/openflange-go/registry"
 	"github.com/openflange/openflange-go/resolve"
@@ -39,6 +42,9 @@ type resolverOpts struct {
 	locked   bool
 	offline  bool
 	registry string
+	// credentials are `host[:port]=ENV_NAME` secret references for remote
+	// pipe servers (--credential).
+	credentials []string
 }
 
 // resolver builds the project resolver: local paths, std:, npm:, git: and
@@ -73,8 +79,58 @@ func (a *app) resolver(o resolverOpts) (*resolve.Resolver, error) {
 		return nil, errs.New(errs.Lock, "--locked needs %s, and there is none in %s or above", resolve.LockFileName, a.ui.rel(root)).
 			WithHint("run `openflange resolve` in the project directory to create it")
 	}
+	r.Offline = o.offline
+	creds, err := parseCredentials(o.credentials)
+	if err != nil {
+		return nil, err
+	}
+	if creds != nil {
+		r.Credentials = creds
+		eng.Registry.Register(&httppipe.Adapter{Credentials: creds})
+	}
 	eng.Resolver = r
 	return r, nil
+}
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// parseCredentials turns `host[:port]=ENV_NAME` secret references into a
+// per-server credential lookup. The token itself is read from the
+// environment, never from the command line, and never printed.
+func parseCredentials(specs []string) (func(hostport string) (string, bool), error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	tokens := map[string]string{}
+	for _, spec := range specs {
+		host, name, ok := strings.Cut(spec, "=")
+		host = strings.ToLower(strings.TrimSpace(host))
+		if !ok || host == "" || strings.ContainsAny(host, "/@ ") {
+			return nil, &usageErr{"--credential expects host[:port]=ENV_NAME, e.g. --credential pipes.example.com=PIPES_TOKEN"}
+		}
+		if !envNameRe.MatchString(name) {
+			// do not echo it: it may be a token pasted by mistake
+			return nil, &usageErr{"--credential " + host + "=…: the part after = must be the NAME of an environment variable that holds the token, not the token itself"}
+		}
+		v, set := os.LookupEnv(name)
+		if !set || v == "" {
+			return nil, errs.New(errs.Param, "--credential %s=%s: the environment variable %s is not set", host, name, name).
+				WithHint("export %s with the bearer token of %s before running", name, host)
+		}
+		tokens[host] = v
+	}
+	return func(hostport string) (string, bool) {
+		hostport = strings.ToLower(hostport)
+		if t, ok := tokens[hostport]; ok {
+			return t, true
+		}
+		if h, _, err := net.SplitHostPort(hostport); err == nil {
+			if t, ok := tokens[h]; ok {
+				return t, true
+			}
+		}
+		return "", false
+	}, nil
 }
 
 func pathExists(p string) bool {

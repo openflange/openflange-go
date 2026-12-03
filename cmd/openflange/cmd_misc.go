@@ -106,29 +106,6 @@ func wrap(s string, width int, indent string) string {
 	return b.String()
 }
 
-// ------------------------------------------------------------------ serve
-
-var cmdServe = &command{
-	name: "serve", summary: "Serve over the HTTP Pipe Protocol (not yet implemented)",
-	usage: "openflange serve <pipe|pipeline|dir> [--addr 127.0.0.1:8080]",
-	long: `Planned: serve the target with the HTTP Pipe Protocol
-(https://openflange.org/http/v0.1). This build does not include the server.
-When it does, the bearer token is read from OPENFLANGE_SERVE_TOKEN (preferred,
-because command-line arguments are visible to other local users) or --token.`,
-	flags: []flagDef{
-		{name: "addr", arg: "host:port", def: "127.0.0.1:8080", help: "listen address"},
-		{name: "token", arg: "token", help: "bearer token (prefer the OPENFLANGE_SERVE_TOKEN environment variable)"},
-	},
-	run: func(a *app, p *parsed) int {
-		if a.ui.jsonOut {
-			a.ui.printJSON(a.ui.out, jsonErrors{Errors: errs.List{errs.New(errs.Unsupported, "openflange serve is not yet implemented")}})
-			return 2
-		}
-		a.ui.errf("openflange serve: not yet implemented\n  %s the HTTP Pipe Protocol server is planned; use `openflange run` to execute pipes locally\n", a.ui.c(cBold+cCyan, "hint:"))
-		return 2
-	},
-}
-
 // ----------------------------------------------------------------- search
 
 var cmdSearch = &command{
@@ -262,7 +239,7 @@ func runLock(a *app, p *parsed, name string) int {
 			}
 		}
 	}
-	r, err := a.resolver(resolverOpts{target: anchor, offline: p.bools["offline"], registry: p.str("registry")})
+	r, err := a.resolver(resolverOpts{target: anchor, offline: p.bools["offline"], registry: p.str("registry"), credentials: p.vals["credential"]})
 	if err != nil {
 		return a.fail(name, err)
 	}

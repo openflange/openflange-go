@@ -60,7 +60,7 @@ func runTest(a *app, p *parsed) int {
 		if !pathExists(target) {
 			return u.usageError("test", "%s does not exist; pass a pipe directory, a directory of tests or a .test.yaml file", target)
 		}
-		if _, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry")}); err != nil {
+		if _, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry"), credentials: p.vals["credential"]}); err != nil {
 			return a.fail("test", err)
 		}
 		eng := a.engine()

@@ -51,7 +51,7 @@ func runInspect(a *app, p *parsed) int {
 	}
 	target := p.pos[0]
 	ctx := context.Background()
-	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry")})
+	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry"), credentials: p.vals["credential"]})
 	if err != nil {
 		return a.fail("inspect", err)
 	}

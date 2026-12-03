@@ -118,7 +118,7 @@ func runValidate(a *app, p *parsed) int {
 		}
 		return 0
 	}
-	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry")})
+	res, err := a.resolver(resolverOpts{target: target, locked: p.bools["locked"], offline: p.bools["offline"], registry: p.str("registry"), credentials: p.vals["credential"]})
 	if err != nil {
 		return finish(nil, err, nil)
 	}
