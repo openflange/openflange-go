@@ -121,7 +121,7 @@ tests:
       email: {values: ["alice@example.com"]}
     expect:
       status: failed
-      error: {code: E_RUNTIME}
+      error: {code: E_PARAM}
 
   - name: empty character is rejected
     parameters: {character: ""}
@@ -129,7 +129,7 @@ tests:
       email: {values: ["alice@example.com"]}
     expect:
       status: failed
-      error: {code: E_RUNTIME}
+      error: {code: E_PARAM}
 
   - name: empty input stream
     inputs:

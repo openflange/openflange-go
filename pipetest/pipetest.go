@@ -306,6 +306,11 @@ type Options struct {
 	Timeout time.Duration
 	// MaxItems bounds how many items are captured per output (default 1e6).
 	MaxItems int
+	// AllowTrusted permits tests that ask for `trusted: true`; without it
+	// such a test fails without running.
+	AllowTrusted bool
+	// OnResult, when set, is called after each test.
+	OnResult func(Result)
 }
 
 // Failure is one unmet expectation.
@@ -368,7 +373,11 @@ func Run(ctx context.Context, target string, o Options) (*Summary, error) {
 func RunFile(ctx context.Context, f *File, o Options) []Result {
 	out := make([]Result, 0, len(f.Tests))
 	for _, c := range f.Tests {
-		out = append(out, runCase(ctx, f, c, o))
+		r := runCase(ctx, f, c, o)
+		if o.OnResult != nil {
+			o.OnResult(r)
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -403,8 +412,13 @@ func runCase(ctx context.Context, f *File, c *Case, o Options) Result {
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	dir := filepath.Dir(f.Path)
+	if c.Trusted && !o.AllowTrusted {
+		fail("", "", "the test asks for trusted mode, which the invoker has not allowed (`openflange test --allow-trusted`)")
+		res.Status = "not run"
+		return finish()
+	}
 
-	copts := pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, EvalExpr: o.EvalExpr, Params: c.Parameters,
+	copts := pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, EvalExpr: o.EvalExpr, Params: c.Parameters, BaseDir: dir,
 		Grants: c.Grants.Rebase(dir), Trusted: c.Trusted}
 	for name, in := range c.Inputs {
 		if in.Disconnected {

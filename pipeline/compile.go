@@ -119,7 +119,7 @@ func Compile(ctx context.Context, target string, o Options) (*Plan, error) {
 			c.add(errs.New(errs.Manifest, "a standalone pipeline file needs `spec: %s`", Spec).At(path, 1, 1).
 				WithHint("add `spec: %s` as the first line", Spec))
 		}
-		if len(c.errs) > 0 {
+		if c.errs.Has(errs.Manifest) {
 			// The file does not match the pipeline schema; graph checks on
 			// a malformed document would only add follow-on noise.
 			return c.finish(nil)
@@ -282,7 +282,7 @@ func (c *compiler) topParams(decl map[string]*manifest.Parameter, order []string
 				out[name] = p.Default
 			} else if p.Required {
 				c.add(at(errs.New(errs.Param, "missing required parameter %q (%s)", name, p.Type).
-					WithHint("pass it with `--param %s=<value>`", name), name))
+					WithHint("pass it with `--param %s=<value>`", name).WithDetail("missingParameter", name), name))
 			}
 			continue
 		}
@@ -537,7 +537,7 @@ func (c *compiler) loadSub(m *manifest.Manifest, file, yamlPath string) (*File, 
 	}
 	f, perr := Load(abs)
 	c.errs = append(c.errs, errs.Flatten(perr, errs.Manifest)...)
-	if f == nil || perr != nil {
+	if f == nil || errs.Flatten(perr, errs.Manifest).Has(errs.Manifest) {
 		return nil, ""
 	}
 	if len(f.Parameters) > 0 {

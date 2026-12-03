@@ -213,6 +213,10 @@ func convertErr(err error) error {
 			code, msg = errs.Resource, "Starlark execution step limit exceeded"
 		}
 		e := errs.New(code, "%s", msg)
+		var host *errs.Error
+		if errors.As(ee.Unwrap(), &host) {
+			e = host // raised by a host builtin (emit): keep its code, port and hint
+		}
 		for i := len(ee.CallStack) - 1; i >= 0; i-- {
 			fr := ee.CallStack[i]
 			if fr.Pos.Line > 0 && fr.Name != "__expr__" {

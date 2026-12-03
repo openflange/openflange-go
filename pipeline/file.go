@@ -226,11 +226,6 @@ func Parse(data []byte, file string) (*File, error) {
 		if !manifest.ValidPortName(name) {
 			d.Errf(errs.Manifest, op, "invalid output name %q", name)
 		}
-		if _, isStr := outs[name].(string); isStr {
-			d.Errs = append(d.Errs, doc.Errf(errs.Manifest, op, "pipeline output %q must use the object form", name).
-				WithHint("write `%s: {from: %s}` (the shorthand string is only defined for node inputs)", name, outs[name]))
-			continue
-		}
 		srcs := parseFrom(d, outs[name], op)
 		if len(srcs) != 1 {
 			if len(srcs) > 1 {

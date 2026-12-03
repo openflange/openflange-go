@@ -36,6 +36,8 @@ parameters:
   character:
     type: string
     default: "*"
+    minLength: 1
+    maxLength: 1
     description: Masking character; exactly one Unicode code point.
   preserveFirst:
     type: integer
@@ -93,7 +95,7 @@ one-to-one.
 
 | name | type | default | bounds |
 |---|---|---|---|
-| `character` | string | `*` | exactly one Unicode code point (otherwise the run fails) |
+| `character` | string | `*` | exactly one Unicode code point (otherwise `E_PARAM`) |
 | `preserveFirst` | integer | 1 | 0 … 8 |
 | `preserveLast` | integer | 1 | 0 … 8 |
 
