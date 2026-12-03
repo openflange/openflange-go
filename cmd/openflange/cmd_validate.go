@@ -145,6 +145,17 @@ func runValidate(a *app, p *parsed) int {
 			rest = append(rest, e)
 		}
 		if len(missing) > 0 {
+			// without the value the implementation's own parameter checks
+			// cannot succeed either; those are consequences, not findings
+			kept := rest[:0]
+			for _, e := range rest {
+				if e.Code != errs.Param {
+					kept = append(kept, e)
+				}
+			}
+			rest = kept
+		}
+		if len(missing) > 0 {
 			if len(rest) == 0 {
 				// re-validate the manifest alone
 				err = nil
