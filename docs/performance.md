@@ -76,7 +76,21 @@ and the top avoidable costs were removed:
 Before these changes the table read: `PipelineStd3` 363,000 records/s at 44
 allocs/record; `Broadcast2` 292,000 at 45; `PipelineStarlark3` 320,000 at 44.
 
+The 1M-record test itself (`go test ./runner -run TestLargeStream
+-cpuprofile … -memprofile …`) was profiled after the fixes. CPU: 31 % in
+`starlark.(*Function).CallInternal` (interpreting the two expressions), most
+of the rest in the garbage collector and scheduler. Allocated bytes: 55 % in
+`CallInternal` (go.starlark.net allocates the locals and operand stack of
+every call, about 550 bytes per call), 14 % in the test's own data
+generator, 10 % in the dict iteration of the `map` expression, 10 % in
+`std:select`'s output encoding. Nothing of the runner's plumbing appears
+above 3 %.
+
 What remains, and why it was left:
+
+- **The per-call frame of go.starlark.net** is the largest remaining
+  allocation. Removing it means patching or replacing the interpreter; not
+  done.
 
 - **Starlark interpretation** dominates anything that runs a script per
   record. The reference `mask-email` script walks every code point of every
