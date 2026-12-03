@@ -47,18 +47,20 @@ func ValidPortName(s string) bool { return portRe.MatchString(s) }
 // Manifest is a parsed pipe manifest. The frontmatter fields marshal to the
 // JSON "definition" form used by the HTTP Pipe Protocol.
 type Manifest struct {
-	Spec           string                `json:"spec"`
-	ID             string                `json:"id"`
-	Version        string                `json:"version"`
-	Title          string                `json:"title,omitempty"`
-	Description    string                `json:"description,omitempty"`
-	License        string                `json:"license,omitempty"`
-	Keywords       []string              `json:"keywords,omitempty"`
-	Maturity       string                `json:"maturity,omitempty"`
-	Scope          string                `json:"scope,omitempty"`
-	Requires       []string              `json:"requires,omitempty"`
-	Cardinality    string                `json:"cardinality,omitempty"` // one-to-one | any (default any)
-	Deterministic  bool                  `json:"deterministic,omitempty"`
+	Spec          string   `json:"spec"`
+	ID            string   `json:"id"`
+	Version       string   `json:"version"`
+	Title         string   `json:"title,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	License       string   `json:"license,omitempty"`
+	Keywords      []string `json:"keywords,omitempty"`
+	Maturity      string   `json:"maturity,omitempty"`
+	Scope         string   `json:"scope,omitempty"`
+	Requires      []string `json:"requires,omitempty"`
+	Cardinality   string   `json:"cardinality,omitempty"` // one-to-one | any (default any)
+	Deterministic bool     `json:"deterministic,omitempty"`
+	// Batch is non-nil when the pipe declares batch mode (section 5.7).
+	Batch          *Batch                `json:"batch,omitempty"`
 	Inputs         map[string]*Port      `json:"inputs,omitempty"`
 	Outputs        map[string]*Port      `json:"outputs,omitempty"`
 	Parameters     map[string]*Parameter `json:"parameters,omitempty"`

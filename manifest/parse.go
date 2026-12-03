@@ -191,7 +191,7 @@ func splitFrontmatter(data []byte) (front, body []byte, ok bool) {
 }
 
 var topKeys = []string{"spec", "id", "version", "title", "description", "license", "keywords", "maturity", "scope",
-	"requires", "cardinality", "deterministic", "inputs", "outputs", "parameters", "implementation", "permissions"}
+	"requires", "cardinality", "deterministic", "batch", "inputs", "outputs", "parameters", "implementation", "permissions"}
 
 func oneOf(s string, opts ...string) bool {
 	for _, o := range opts {
@@ -260,12 +260,14 @@ func decodeManifest(d *safeyaml.Decoder, root map[string]any) *Manifest {
 	if len(m.Inputs) == 0 && len(m.Outputs) == 0 {
 		d.Errf(errs.Manifest, "", "a pipe needs at least one input or one output")
 	}
+	m.Batch = decodeBatch(d, root)
 	m.Parameters, m.ParameterOrder = decodeParameters(d, root["parameters"], "parameters")
 	if iv, ok := root["implementation"]; !ok || iv == nil {
 		d.Errf(errs.Manifest, "", "missing required key %q", "implementation")
 	} else {
 		m.Implementation = decodeImplementation(d, iv, m)
 	}
+	checkBatch(d, m)
 	m.Permissions = decodePermissions(d, root["permissions"], "permissions")
 	return m
 }
@@ -660,7 +662,11 @@ func decodeImplementation(d *safeyaml.Decoder, v any, mf *Manifest) Implementati
 		im.Path = d.Str(m, path, "path")
 		im.Entrypoint = d.Str(m, path, "entrypoint")
 		if im.Entrypoint == "" {
-			im.Entrypoint = "process"
+			im.Entrypoint = DefaultEntrypoint
+			if mf.Batch != nil {
+				// batch mode: the script is called once per slice
+				im.Entrypoint = DefaultBatchEntrypoint
+			}
 		}
 		need("language", im.Language)
 		need("path", im.Path)
