@@ -154,7 +154,7 @@ func splitFrontmatter(data []byte) (front, body []byte, ok bool) {
 }
 
 var topKeys = []string{"spec", "id", "version", "title", "description", "license", "keywords", "maturity", "scope",
-	"requires", "inputs", "outputs", "parameters", "implementation", "permissions"}
+	"requires", "cardinality", "deterministic", "inputs", "outputs", "parameters", "implementation", "permissions"}
 
 func oneOf(s string, opts ...string) bool {
 	for _, o := range opts {
@@ -212,8 +212,18 @@ func decodeManifest(d *safeyaml.Decoder, root map[string]any) *Manifest {
 		d.Errf(errs.Manifest, "scope", "invalid scope %q: expected record, window or dataset", m.Scope)
 	}
 	m.Requires = d.StrList(root, "", "requires")
+	m.Cardinality = d.Str(root, "", "cardinality")
+	if m.Cardinality == "" {
+		m.Cardinality = CardinalityAny
+	} else if !oneOf(m.Cardinality, CardinalityAny, CardinalityOneToOne) {
+		d.Errf(errs.Manifest, "cardinality", "invalid cardinality %q: expected one-to-one or any", m.Cardinality)
+	}
+	m.Deterministic = d.Bool(root, "", "deterministic", false)
 	m.Inputs, m.InputOrder = decodePorts(d, root, "inputs", true)
 	m.Outputs, m.OutputOrder = decodePorts(d, root, "outputs", false)
+	if m.Cardinality == CardinalityOneToOne && (len(m.Inputs) != 1 || len(m.Outputs) != 1) {
+		d.Errf(errs.Manifest, "cardinality", "cardinality one-to-one needs exactly one input and one output (found %d and %d)", len(m.Inputs), len(m.Outputs))
+	}
 	if len(m.Inputs) == 0 && len(m.Outputs) == 0 {
 		d.Errf(errs.Manifest, "", "a pipe needs at least one input or one output")
 	}
@@ -779,4 +789,17 @@ func (m *Manifest) Files() []string {
 		}
 	}
 	return out
+}
+
+// ParametersFromValue decodes a generic `parameters:` mapping (as found in a
+// standalone pipeline file). Errors carry YAML paths relative to the mapping
+// and no file position.
+func ParametersFromValue(v any, order []string) (map[string]*Parameter, []string, error) {
+	doc := &safeyaml.Doc{}
+	d := &safeyaml.Decoder{Doc: doc, Code: errs.Manifest}
+	params, got := decodeParameters(d, v, "")
+	if len(order) == len(params) {
+		got = order
+	}
+	return params, got, d.Errs.Err()
 }

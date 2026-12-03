@@ -57,6 +57,8 @@ type Manifest struct {
 	Maturity       string                `json:"maturity,omitempty"`
 	Scope          string                `json:"scope,omitempty"`
 	Requires       []string              `json:"requires,omitempty"`
+	Cardinality    string                `json:"cardinality,omitempty"` // one-to-one | any (default any)
+	Deterministic  bool                  `json:"deterministic,omitempty"`
 	Inputs         map[string]*Port      `json:"inputs,omitempty"`
 	Outputs        map[string]*Port      `json:"outputs,omitempty"`
 	Parameters     map[string]*Parameter `json:"parameters,omitempty"`
@@ -96,6 +98,28 @@ func (m *Manifest) PipeKind() string {
 		return KindSink
 	}
 	return KindPipe
+}
+
+// Cardinality values.
+const (
+	CardinalityAny      = "any"
+	CardinalityOneToOne = "one-to-one"
+)
+
+// OneToOne reports whether every input item yields exactly one output item:
+// declared `cardinality: one-to-one`, or an expression implementation (which
+// is one-to-one by construction) with one input and one output.
+func (m *Manifest) OneToOne() bool {
+	return m.Cardinality == CardinalityOneToOne ||
+		(m.Implementation.Type == ImplExpression && len(m.Inputs) == 1 && len(m.Outputs) == 1)
+}
+
+// IsFunctionLike reports whether hosts may call the pipe as a scalar
+// function: exactly one input, exactly one output, scope record, cardinality
+// one-to-one and deterministic.
+func (m *Manifest) IsFunctionLike() bool {
+	return len(m.Inputs) == 1 && len(m.Outputs) == 1 && (m.Scope == "" || m.Scope == "record") &&
+		m.Cardinality == CardinalityOneToOne && m.Deterministic
 }
 
 // Port describes a named input or output.

@@ -140,7 +140,11 @@ func (c *conv) node(n *yaml.Node, path string, depth int) (any, error) {
 			}
 			key := k.Value
 			if _, dup := m[key]; dup {
-				return nil, c.errAt(k, Join(path, key), "duplicate key %q", key)
+				e := errs.New(errs.Duplicate, "duplicate key %q", key).At(c.o.File, k.Line+c.o.LineOffset, k.Column).WithPath(Join(path, key))
+				if p, ok := c.d.pos[Join(path, key)]; ok {
+					e = e.WithHint("first defined on line %d; names must be unique", p.Line)
+				}
+				return nil, e
 			}
 			val, err := c.node(v, Join(path, key), depth+1)
 			if err != nil {
