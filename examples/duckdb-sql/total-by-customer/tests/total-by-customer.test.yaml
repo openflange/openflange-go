@@ -1,0 +1,65 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: orders and total per customer
+    grants: {subprocess: true}
+    inputs:
+      orders:
+        values:
+          - {customer: ada, day: "2026-12-01", amount: 10}
+          - {customer: bob, day: "2026-12-01", amount: 5.5}
+          - {customer: ada, day: "2026-12-02", amount: 32}
+          - {customer: bob, day: "2026-12-03", amount: 20}
+    expect:
+      outputs:
+        totals:
+          values:
+            - {customer: ada, orders: 2, total: 42}
+            - {customer: bob, orders: 2, total: 25.5}
+
+  - name: empty input gives empty output
+    grants: {subprocess: true}
+    inputs:
+      orders: {values: []}
+    expect:
+      outputs:
+        totals: {count: 0}
+
+  - name: decimals add up exactly
+    grants: {subprocess: true}
+    inputs:
+      orders:
+        values:
+          - {customer: ada, day: "2026-12-01", amount: 0.1}
+          - {customer: ada, day: "2026-12-02", amount: 0.2}
+    expect:
+      outputs:
+        totals:
+          values: [{customer: ada, orders: 2, total: 0.3}]
+          count: 1
+
+  - name: a null amount is SQL NULL — skipped by sum, counted by count
+    grants: {subprocess: true}
+    inputs:
+      orders:
+        values:
+          - {customer: ada, day: "2026-12-01", amount: 10}
+          - {customer: ada, day: "2026-12-02"}
+    expect:
+      outputs:
+        totals:
+          values: [{customer: ada, orders: 2, total: 10}]
+
+  - name: an amount that is not a number fails the run
+    grants: {subprocess: true}
+    inputs:
+      orders: {values: [{customer: ada, day: "2026-12-01", amount: "abc"}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+
+  - name: without the subprocess grant the pipe is refused
+    inputs:
+      orders: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}

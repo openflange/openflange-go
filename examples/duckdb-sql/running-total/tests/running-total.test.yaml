@@ -1,0 +1,49 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: running total per customer and rank by amount
+    grants: {subprocess: true}
+    inputs:
+      orders:
+        values:
+          - {customer: ada, day: "2026-12-01", amount: 10}
+          - {customer: bob, day: "2026-12-01", amount: 5.5}
+          - {customer: ada, day: "2026-12-02", amount: 32}
+          - {customer: bob, day: "2026-12-03", amount: 20}
+    expect:
+      outputs:
+        ranked:
+          values:
+            - {customer: ada, day: "2026-12-01", amount: 10, running_total: 10, amount_rank: 3}
+            - {customer: ada, day: "2026-12-02", amount: 32, running_total: 42, amount_rank: 1}
+            - {customer: bob, day: "2026-12-01", amount: 5.5, running_total: 5.5, amount_rank: 4}
+            - {customer: bob, day: "2026-12-03", amount: 20, running_total: 25.5, amount_rank: 2}
+
+  - name: input order does not matter — the query orders by day
+    grants: {subprocess: true}
+    inputs:
+      orders:
+        values:
+          - {customer: ada, day: "2026-12-02", amount: 32}
+          - {customer: ada, day: "2026-12-01", amount: 10}
+    expect:
+      outputs:
+        ranked:
+          values:
+            - {customer: ada, day: "2026-12-01", amount: 10, running_total: 10, amount_rank: 2}
+            - {customer: ada, day: "2026-12-02", amount: 32, running_total: 42, amount_rank: 1}
+
+  - name: empty input gives empty output
+    grants: {subprocess: true}
+    inputs:
+      orders: {values: []}
+    expect:
+      outputs:
+        ranked: {count: 0}
+
+  - name: a day that is not a date fails the run
+    grants: {subprocess: true}
+    inputs:
+      orders: {values: [{customer: ada, day: "yesterday", amount: 1}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
