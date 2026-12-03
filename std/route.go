@@ -74,10 +74,10 @@ func checkPartition(ctx context.Context, n *adapter.Node) error {
 		switch on := n.Outputs[name].Enabled; {
 		case int64(i) < parts && !on:
 			return errs.New(errs.Unconnected, "output %q of std:partition is not connected, but partitions=%d routes items to it", name, parts).
-				WithHint("connect it, or discard it explicitly with `outputs: {%s: {discard: true}}`", name)
+				WithPort(name).WithHint("connect it, or discard it explicitly with `outputs: {%s: {discard: true}}`", name)
 		case int64(i) >= parts && on:
 			return errs.New(errs.Param, "output %q of std:partition is connected, but partitions=%d never routes items to it", name, parts).
-				WithHint("raise `partitions` or remove the connection")
+				WithPort(name).WithHint("raise `partitions` or remove the connection")
 		}
 	}
 	st, err := compileExpr(n, "key")

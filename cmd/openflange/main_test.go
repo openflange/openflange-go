@@ -350,7 +350,9 @@ func TestValidatePlan(t *testing.T) {
 	mustContain(t, "plan", r.stdout, "NODES (execution order)", "1. lowercase", "2. mask", "text -> mask.inputs.email, outputs.normalized",
 		"EDGES", "inputs.email -> lowercase.inputs.text  application/x-ndjson", "OUTPUTS")
 	mustContain(t, "stderr", r.stderr, "valid:")
-	j := cli(t, "", "validate", "./examples/email/normalize-and-mask-email-branching", "--plan", "--json")
+	// as `run` would compile it: the optional output `rejected` is bound, so
+	// its edge is in the plan (without the binding it is disconnected)
+	j := cli(t, "", "validate", "./examples/email/normalize-and-mask-email-branching", "--plan", "--json", "--output", "rejected=-")
 	var v struct {
 		Valid bool
 		Plan  struct {
@@ -366,6 +368,10 @@ func TestValidatePlan(t *testing.T) {
 	}
 	if !v.Valid || len(v.Plan.Nodes) != 2 || len(v.Plan.Edges) != 5 || v.Plan.Nodes["mask"].Location != "local-go" {
 		t.Errorf("plan json: %s", j.stdout)
+	}
+	if u := cli(t, "", "validate", "./examples/email/normalize-and-mask-email-branching", "--plan", "--json"); !strings.Contains(u.stdout, `"valid": true`) ||
+		strings.Contains(u.stdout, `"outputs.rejected"`) {
+		t.Errorf("unbound optional output still in the plan: %s", u.stdout)
 	}
 	// a pipe on its own, and a std pipe whose required parameter is unset
 	if p := cli(t, "", "validate", "./examples/email/pipes/mask-email"); p.code != 0 {
@@ -878,4 +884,42 @@ func TestPartitionStandaloneEveryPort(t *testing.T) {
 	if r.code != 2 || !strings.Contains(r.stderr, "E_PARAM") || !strings.Contains(r.stderr, `"p2"`) {
 		t.Errorf("p2 with partitions=2: code=%d stderr=%q", r.code, r.stderr)
 	}
+}
+
+// validate compiles a target as run would with the same bindings (cli 9.1):
+// std:partition with partitions=3 validates with no --output (a note names
+// what run needs), with p0…p2 bound, and refuses p3 or a missing p1 with a
+// command-line hint.
+func TestValidateWithBindings(t *testing.T) {
+	base := []string{"validate", "std:partition", "--param", `key=item["id"]`, "--param", "partitions=3"}
+	r := cli(t, "", base...)
+	if r.code != 0 {
+		t.Fatalf("no bindings: %+v", r)
+	}
+	mustContain(t, "note", r.stderr, "run will need --output p0=<path|-> --output p1=<path|-> --output p2=<path|->")
+	if r := cli(t, "", append(base, "--output", "p0=-", "--output", "p1=a", "--output", "p2=b")...); r.code != 0 {
+		t.Errorf("p0..p2 bound: %+v", r)
+	}
+	r = cli(t, "", append(base, "--output", "p0=-")...)
+	if r.code != 2 {
+		t.Fatalf("p1 missing: %+v", r)
+	}
+	mustContain(t, "p1 missing", r.stderr, "E_UNCONNECTED", `"p1"`, "--output p1=-", "--output p1=/dev/null")
+	if strings.Contains(r.stderr, "discard: true") {
+		t.Errorf("the hint is pipeline YAML, not a command-line fix: %s", r.stderr)
+	}
+	r = cli(t, "", append(base, "--output", "p0=-", "--output", "p1=a", "--output", "p2=b", "--output", "p3=c")...)
+	if r.code != 2 {
+		t.Fatalf("p3 bound: %+v", r)
+	}
+	mustContain(t, "p3 bound", r.stderr, "E_PARAM", "remove `--output p3=…`")
+	if r := cli(t, "", append(base, "--output", "nope=x")...); r.code != 2 || !strings.Contains(r.stderr, "no output \"nope\"") {
+		t.Errorf("unknown output: %+v", r)
+	}
+	// run gives the same command-line hint
+	run := cli(t, "{\"id\":1}\n", "run", "std:partition", "--param", `key=item["id"]`, "--param", "partitions=2", "--output", "p0=-")
+	if run.code != 2 {
+		t.Fatalf("run p1 missing: %+v", run)
+	}
+	mustContain(t, "run hint", run.stderr, "--output p1=-", "--output p1=/dev/null")
 }

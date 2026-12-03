@@ -237,6 +237,20 @@ reference is accepted, and manifests with `implementation.type: http`.
   port but also for the **only required** input or output when no
   `--input` / `--output` flag is given (so a pipe with one main output and
   an optional `rejected` output works in a shell pipeline).
+- `validate` compiles the target **exactly as `run` would** with the same
+  `--input` / `--output` flags, which it accepts (nothing is read or
+  written): unbound optional ports are disconnected, required ones count
+  as bound. Without any `--output`, outputs the target needs are a note:
+
+  ```
+  $ openflange validate std:partition --param 'key=item["id"]' --param partitions=3
+  note: run will need --output p0=<path|-> --output p1=<path|-> --output p2=<path|->
+  valid: std:partition (1 node, 4 edges)
+  ```
+
+  An error about a port bound or unbound on the command line has a
+  command-line hint (`--output p1=-`, `--output p1=/dev/null`, "remove
+  `--output p3=…`"), in `run` as well.
 - `--output name=path` and `--report path` **create missing parent
   directories** (`--output records=out/2026/a.ndjson` works in an empty
   directory). An output file is created — and truncated — before the run

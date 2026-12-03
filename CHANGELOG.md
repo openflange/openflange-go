@@ -14,6 +14,17 @@ release may break the library API, the command line and the file formats.
   its loopback endpoint is still discarded (CLI specification 6.3), but
   `openflange run` now warns and names the port. Before, a script that read
   only standard input lost its other inputs without a word.
+- `openflange validate` compiles the target exactly as `run` would with
+  the same bindings and accepts `--input` / `--output`: unbound optional
+  outputs are disconnected (they were all enabled), required ones count as
+  bound. With no `--output`, outputs the target needs are reported as a
+  note naming the flags `run` will need, so `openflange validate
+  std:partition --param partitions=3 …` is valid. `validate --plan` of a
+  pipeline therefore no longer shows edges to unbound optional outputs.
+- An `E_UNCONNECTED` or `E_PARAM` about an output that is unbound or bound
+  on the command line now has a command-line hint (`--output p1=-`,
+  `--output p1=/dev/null`, "remove `--output p3=…`") instead of pipeline
+  YAML.
 
 ### Fixed
 

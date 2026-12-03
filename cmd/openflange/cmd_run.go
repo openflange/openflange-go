@@ -240,66 +240,14 @@ func runRun(a *app, p *parsed) int {
 	}
 
 	// bindings
-	inBind, outBind := map[string]string{}, map[string]string{}
-	for _, b := range ins {
-		if plan.Input(b[0]) == nil {
-			return u.usageError("run", "--input %s: the target has no input %q%s", b[0], b[0], suggest(b[0], portList(plan.Inputs)))
-		}
-		inBind[b[0]] = b[1]
+	bind, msg := bindPorts(plan, ins, outs, false)
+	if msg != "" {
+		return u.usageError("run", "%s", msg)
 	}
-	for _, b := range outs {
-		if plan.Output(b[0]) == nil {
-			return u.usageError("run", "--output %s: the target has no output %q%s", b[0], b[0], suggest(b[0], portList(plan.Outputs)))
-		}
-		outBind[b[0]] = b[1]
-	}
-	// Default bindings: a sole input reads stdin and a sole output writes
-	// stdout. As a convenience beyond the CLI specification, "sole" also
-	// covers the only *required* port when no port of that direction was
-	// bound explicitly (its optional siblings stay disconnected).
-	if name := soleUnbound(plan.Inputs, inBind); name != "" {
-		inBind[name] = "-"
-	}
-	if name := soleUnbound(plan.Outputs, outBind); name != "" {
-		outBind[name] = "-"
-	}
-	var missing []string
-	stdinUsers, stdoutUsers := 0, 0
-	for _, e := range plan.Inputs {
-		v, ok := inBind[e.Name]
-		if !ok {
-			if e.Required {
-				missing = append(missing, fmt.Sprintf("--input %s=<path|->", e.Name))
-			} else {
-				copts.DisconnectedInputs = append(copts.DisconnectedInputs, e.Name)
-			}
-		} else if v == "-" {
-			stdinUsers++
-		}
-	}
-	for _, e := range plan.Outputs {
-		v, ok := outBind[e.Name]
-		if !ok {
-			if e.Required {
-				missing = append(missing, fmt.Sprintf("--output %s=<path|->", e.Name))
-			} else {
-				copts.DisabledOutputs = append(copts.DisabledOutputs, e.Name)
-			}
-		} else if v == "-" {
-			stdoutUsers++
-		}
-	}
-	if len(missing) > 0 {
-		return u.usageError("run", "the target has several ports, so each required one must be bound: add %s", strings.Join(missing, " "))
-	}
-	if stdinUsers > 1 {
-		return u.usageError("run", "only one input can read from stdin (-)")
-	}
-	if stdoutUsers > 1 {
-		return u.usageError("run", "only one output can write to stdout (-)")
-	}
+	inBind, outBind := bind.in, bind.out
+	copts.DisabledOutputs, copts.DisconnectedInputs = bind.disabledOut, bind.disconnectedIn
 	if plan, err = eng.Compile(ctx, target, copts); err != nil {
-		return a.fail("run", err)
+		return a.fail("run", cliUnconnectedHints(err, plan, bind))
 	}
 	for _, w := range plan.Warnings {
 		if !u.quiet {
@@ -362,7 +310,7 @@ func runRun(a *app, p *parsed) int {
 			return
 		}
 		switch name := n.Manifest.Implementation.Name; {
-		case name == "std:stdin" && stdinUsers > 0, name == "std:stdout" && stdoutBound:
+		case name == "std:stdin" && bind.stdinUsers > 0, name == "std:stdout" && stdoutBound:
 			conflict = fmt.Sprintf("node %q uses %s, but the same standard stream is bound to a port of the target", path, name)
 		}
 	})
@@ -656,4 +604,148 @@ func suggest(name string, candidates []string) string {
 		return ""
 	}
 	return " (available: " + strings.Join(candidates, ", ") + ")"
+}
+
+// portBinding is the outcome of matching --input and --output to the
+// external ports of a target (cli/v0.1 9.1), shared by run and validate.
+type portBinding struct {
+	in, out map[string]string // port → path or "-"
+	// optional ports left unbound: run disconnected
+	disabledOut, disconnectedIn []string
+	stdinUsers                  int
+	// the external outputs of the ports-only plan, to map node errors back
+	outputs []*pipeline.ExternalPort
+}
+
+// bindPorts applies the bindings and the defaults: a sole input reads stdin
+// and a sole output writes stdout; as a convenience beyond the CLI
+// specification, "sole" also covers the only *required* port when no port
+// of that direction was bound explicitly (its optional siblings stay
+// disconnected). An unbound optional port is disconnected. An unbound
+// required port is a usage error for run; for validate (assumeRequired) it
+// counts as bound, because run would demand a binding for it, not refuse
+// the target. msg is a usage error, or "".
+func bindPorts(plan *pipeline.Plan, ins, outs [][2]string, assumeRequired bool) (b *portBinding, msg string) {
+	b = &portBinding{in: map[string]string{}, out: map[string]string{}, outputs: plan.Outputs}
+	for _, kv := range ins {
+		if plan.Input(kv[0]) == nil {
+			return nil, fmt.Sprintf("--input %s: the target has no input %q%s", kv[0], kv[0], suggest(kv[0], portList(plan.Inputs)))
+		}
+		b.in[kv[0]] = kv[1]
+	}
+	for _, kv := range outs {
+		if plan.Output(kv[0]) == nil {
+			return nil, fmt.Sprintf("--output %s: the target has no output %q%s", kv[0], kv[0], suggest(kv[0], portList(plan.Outputs)))
+		}
+		b.out[kv[0]] = kv[1]
+	}
+	if name := soleUnbound(plan.Inputs, b.in); name != "" {
+		b.in[name] = "-"
+	}
+	if name := soleUnbound(plan.Outputs, b.out); name != "" {
+		b.out[name] = "-"
+	}
+	var missing []string
+	stdinUsers, stdoutUsers := 0, 0
+	for _, e := range plan.Inputs {
+		v, ok := b.in[e.Name]
+		switch {
+		case !ok && e.Required && !assumeRequired:
+			missing = append(missing, fmt.Sprintf("--input %s=<path|->", e.Name))
+		case !ok && !e.Required:
+			b.disconnectedIn = append(b.disconnectedIn, e.Name)
+		case ok && v == "-":
+			stdinUsers++
+		}
+	}
+	for _, e := range plan.Outputs {
+		v, ok := b.out[e.Name]
+		switch {
+		case !ok && e.Required && !assumeRequired:
+			missing = append(missing, fmt.Sprintf("--output %s=<path|->", e.Name))
+		case !ok && !e.Required:
+			b.disabledOut = append(b.disabledOut, e.Name)
+		case ok && v == "-":
+			stdoutUsers++
+		}
+	}
+	if len(missing) > 0 {
+		return nil, "the target has several ports, so each required one must be bound: add " + strings.Join(missing, " ")
+	}
+	b.stdinUsers = stdinUsers
+	if stdinUsers > 1 {
+		return nil, "only one input can read from stdin (-)"
+	}
+	if stdoutUsers > 1 {
+		return nil, "only one output can write to stdout (-)"
+	}
+	return b, ""
+}
+
+// unboundOutput returns the external output, left unbound on the command
+// line, through which the node port of e leaves the target ("" if none).
+func (b *portBinding) unboundOutput(e *errs.Error) string {
+	if b == nil || e.Code != errs.Unconnected {
+		return ""
+	}
+	return b.outputOf(e, b.disabledOut)
+}
+
+// boundOutput returns the external output, bound on the command line,
+// through which the node port of e leaves the target ("" if none).
+func (b *portBinding) boundOutput(e *errs.Error) string {
+	if b == nil {
+		return ""
+	}
+	var names []string
+	for name := range b.out {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return b.outputOf(e, names)
+}
+
+func (b *portBinding) outputOf(e *errs.Error, candidates []string) string {
+	if e.Port == "" {
+		return ""
+	}
+	for _, name := range candidates {
+		for _, o := range b.outputs {
+			if o.Name != name {
+				continue
+			}
+			if o.From == nil {
+				// a single pipe: its outputs are the node's ports
+				if name == e.Port {
+					return name
+				}
+				continue
+			}
+			if o.From.Port == e.Port && (e.Node == o.From.Node || strings.HasSuffix(e.Node, "/"+o.From.Node)) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// cliUnconnectedHints replaces the pipeline-file hint of an E_UNCONNECTED
+// about an output that is unbound on the command line with the fix on the
+// command line.
+func cliUnconnectedHints(err error, _ *pipeline.Plan, b *portBinding) error {
+	list := errs.Flatten(err, errs.Runtime)
+	changed := false
+	for _, e := range list {
+		if name := b.unboundOutput(e); name != "" {
+			e.Hint = fmt.Sprintf("bind it on the command line: `--output %s=<path>`, `--output %s=-` for stdout, or `--output %s=/dev/null` to discard it", name, name, name)
+			changed = true
+		} else if name := b.boundOutput(e); name != "" && e.Code == errs.Param {
+			e.Hint = fmt.Sprintf("remove `--output %s=…`: this output receives nothing with these parameters", name)
+			changed = true
+		}
+	}
+	if !changed {
+		return err
+	}
+	return list
 }

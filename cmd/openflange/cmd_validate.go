@@ -23,11 +23,20 @@ A pipeline is validated under the grants given with --grant/--trusted, so
 without them nodes that rely on run-level grants report E_PERMISSION. A single
 pipe is validated on its own, assuming its consumer grants what it declares.
 
+The target is compiled exactly as "openflange run" would compile it with the
+same --input/--output bindings: an optional port that is not bound is
+disconnected, a required one counts as bound. With no --output at all, an
+output that the target needs but that is unbound (std:partition with
+partitions=3 needs p0, p1 and p2) is reported as a note that names the
+--output flags run will need, not as an error.
+
 --json prints {"valid": bool, "errors": [...], "warnings": [...], "plan": {...}}
 on stdout (plan only with --plan). Exit status: 0 valid, 2 invalid.`,
 	flags: append(append([]flagDef{
 		{name: "plan", help: "print the execution plan: nodes, adapters, edges, media types, conversions"},
 		{name: "param", arg: "k=v", repeat: true, help: "set a parameter of the target"},
+		{name: "input", arg: "name=path|-", repeat: true, help: "validate with this input bound, as `run --input` would (nothing is read)"},
+		{name: "output", arg: "name=path|-", repeat: true, help: "validate with this output bound, as `run --output` would (nothing is written)"},
 		batchFlag,
 	}, grantFlags...), resolveFlags...),
 	examples: []string{
@@ -36,6 +45,7 @@ on stdout (plan only with --plan). Exit status: 0 valid, 2 invalid.`,
 		"openflange validate ./pipeline.yaml --plan --json | jq .edges",
 		"openflange validate ./pipeline.yaml --grant subprocess --grant network=api.example.com:443",
 		"openflange validate ./examples/batch-python --plan --batch 50",
+		"openflange validate std:partition --param 'key=item[\"id\"]' --param partitions=2 --output p0=- --output p1=odd.ndjson",
 	},
 	run: runValidate,
 }
@@ -66,6 +76,14 @@ func runValidate(a *app, p *parsed) int {
 		return a.fail("validate", err)
 	}
 	batchSelf, batchNodes, err := parseBatch(p)
+	if err != nil {
+		return a.fail("validate", err)
+	}
+	ins, err := kv("input", p.vals["input"])
+	if err != nil {
+		return a.fail("validate", err)
+	}
+	outs, err := kv("output", p.vals["output"])
 	if err != nil {
 		return a.fail("validate", err)
 	}
@@ -137,9 +155,53 @@ func runValidate(a *app, p *parsed) int {
 	isPipe := kind != pipeline.TargetPipeline
 	copts := openflange.CompileOptions{Params: params, CoerceParams: true, Grants: grants, Trusted: trusted, ValidateOnly: true,
 		AssumeTargetGrants: isPipe && !trusted, Batch: batchSelf, NodeBatch: batchNodes}
-	plan, err := a.engine().Compile(ctx, target, copts)
-	// A pipe is valid even when its required parameters have no value yet.
+	// as run does: learn the ports, apply the bindings, then compile for real
+	discover := copts
+	discover.PortsOnly = true
+	plan, err := a.engine().Compile(ctx, target, discover)
 	var notes []string
+	if err == nil {
+		bind, msg := bindPorts(plan, ins, outs, true)
+		if msg != "" {
+			return u.usageError("validate", "%s", msg)
+		}
+		copts.DisabledOutputs, copts.DisconnectedInputs = bind.disabledOut, bind.disconnectedIn
+		plan, err = a.engine().Compile(ctx, target, copts)
+		if err != nil {
+			err = cliUnconnectedHints(err, plan, bind)
+		}
+		// No output bound yet: an output the target needs is what run will
+		// ask for, a note rather than a defect. A check may name one such
+		// output at a time, so bind each and compile again (at most once
+		// per output).
+		var need []string
+		for tries := len(bind.disabledOut); err != nil && len(outs) == 0 && tries > 0; tries-- {
+			var rest errs.List
+			var more []string
+			for _, e := range errs.Flatten(err, errs.Manifest) {
+				if name := bind.unboundOutput(e); name != "" {
+					more = append(more, "--output "+name+"=<path|->")
+					continue
+				}
+				rest = append(rest, e)
+			}
+			if len(more) == 0 {
+				break
+			}
+			need = append(need, more...)
+			if len(rest) > 0 {
+				err = rest
+				break
+			}
+			copts.DisabledOutputs = without(copts.DisabledOutputs, more)
+			bind.disabledOut = copts.DisabledOutputs
+			plan, err = a.engine().Compile(ctx, target, copts)
+		}
+		if len(need) > 0 {
+			notes = append(notes, "run will need "+strings.Join(need, " "))
+		}
+	}
+	// A pipe is valid even when its required parameters have no value yet.
 	if err != nil && isPipe {
 		var rest errs.List
 		var missing []string
@@ -291,5 +353,24 @@ func sortedPortNames(m map[string]*pipeline.NodePort) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// without returns names minus the ports named in flags ("--output p0=…").
+func without(names, flags []string) []string {
+	drop := map[string]bool{}
+	for _, f := range flags {
+		f = strings.TrimPrefix(f, "--output ")
+		if i := strings.IndexByte(f, '='); i >= 0 {
+			f = f[:i]
+		}
+		drop[f] = true
+	}
+	var out []string
+	for _, n := range names {
+		if !drop[n] {
+			out = append(out, n)
+		}
+	}
 	return out
 }

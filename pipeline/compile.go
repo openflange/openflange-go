@@ -1149,7 +1149,7 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 				for _, e := range errs.Flatten(err, errs.Runtime) {
 					if e.File == "" {
 						le := errf(e.Code, st.path, "node %q: %s", n.ID, e.Message)
-						le.Hint, le.Details = e.Hint, e.Details
+						le.Hint, le.Details, le.Port = e.Hint, e.Details, e.Port
 						e = le
 					}
 					c.add(e.WithNode(fullID))
