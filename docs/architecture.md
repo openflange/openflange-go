@@ -169,17 +169,24 @@ Optional interfaces:
 - `adapter.PermissionDeriver` — permissions that depend on parameters.
 - `adapter.ScalarAdapter` — a direct per-item path used by `runner.NewFunc`.
 
-A remote adapter (HTTP Pipe Protocol) is an `Adapter` whose `Supports`
-accepts `type: http` and whose `Location` is `adapter.RemoteHTTP`; the compiler
-already checks the `network` permission of such nodes against the declared
-URL's host. It is not included in v0.1.
+The HTTP Pipe Protocol client, `adapter/httppipe`, is such an adapter: it
+accepts `type: http`, its `Location` is `adapter.RemoteHTTP`, and it is
+registered by `openflange.New()`. See [Remote pipes](#remote-pipes-http-pipe-protocol).
 
 ## Extending the exec adapter with extra port transports
 
-The exec adapter runs executables and scripts with the CLI protocol. Out of
-the box it connects one input to stdin and one output to stdout and refuses
-anything else with `E_UNSUPPORTED`. Further ports are provided by an
-`exec.ExtraPorts` implementation:
+The exec adapter runs executables and scripts with the CLI protocol. One
+input goes to stdin and one output to stdout; every further enabled port is
+served by `exec.Endpoints` (the default `Extra` of `exec.New()`), the
+multi-port CLI endpoint protocol: one loopback HTTP listener per node
+execution on `127.0.0.1:<random port>`, `GET /inputs/<name>` and
+`POST /outputs/<name>`, authorised by a random per-execution bearer token
+that is written only to the 0600 config file. A request with another `Host`
+is refused (DNS rebinding), each port accepts one attachment, an output POST
+that is cut off fails the node with `E_PROTOCOL`, and an enabled output that
+was never posted is an empty completed stream after exit 0. An adapter built
+as `&exec.Adapter{}` has no transport and refuses additional ports with
+`E_UNSUPPORTED`. Another transport is an `exec.ExtraPorts` implementation:
 
 ```go
 type ExtraPorts interface {
@@ -192,7 +199,7 @@ type ExtraSession interface {
     Close() error
 }
 
-ex := exec.New()
+ex := exec.New()                          // Extra: exec.NewEndpoints()
 ex.Extra = myEndpoints
 eng.Registry.Register(ex)                 // replaces the default "exec" adapter
 ```
@@ -215,10 +222,69 @@ parameters are passed only through the config file), the process runs in its
 own process group and is sent SIGTERM then SIGKILL after `Grace` on
 cancellation, and stderr is captured as bounded diagnostics.
 
+## Remote pipes (HTTP Pipe Protocol)
+
+**Client** — `adapter/httppipe`. A node whose manifest says
+`implementation: {type: http, url: https://host/base, pipe: id}`, or whose
+`pipe:` is `https://host/base/pipes/<id>`, runs on that server. Per node
+execution the adapter fetches the definition and checks it against the local
+contract (`E_PROTOCOL` when a port is missing, has another kind, or the
+remote requires a port the contract lacks), opens a session with the enabled
+ports and the parameters, attaches every output (`GET`) and input (`POST`,
+chunked) concurrently, and finally reads the session status, which decides
+the outcome: `failed` and `cancelled` become the node's error with the
+remote's code, message and port. The session is `DELETE`d when the node is
+cancelled, fails locally, or every local consumer has gone away. The node's
+report carries `usage.http` (`server`, `pipe`, `version`, `revision`, final
+`state`, the server's port counters) — never a session id or token.
+
+Rules it enforces: the node needs `network: [host:port]` and
+`remoteData: [host]` (the error names the exact `--grant` flags); HTTPS only,
+plain HTTP for loopback hosts; public names that resolve to private address
+ranges are refused (`internal/safehttp`); redirects are never followed; JSON
+responses are bounded to 1 MiB. The bearer token is the single secret the
+manifest declares under `permissions.secrets` (bound on the node with
+`secrets: {NAME: {$secret: REF}}`), or `httppipe.Adapter.Credentials` /
+`resolve.Resolver.Credentials` per `host:port` (the CLI's
+`--credential host=ENV_NAME`). It is sent only in the `Authorization`
+header.
+
+```go
+eng := openflange.New()                                   // registers httppipe.New()
+eng.Registry.Register(&httppipe.Adapter{Credentials: func(hostport string) (string, bool) { … }})
+```
+
+**Server** — `httpserver`. A `Server` is an `http.Handler`:
+
+```go
+srv := httpserver.New(httpserver.Config{Registry: eng.Registry, Resolver: eng.Resolver,
+    EvalExpr: openflange.EvalExpr, Grants: grants, Token: token})
+info, err := srv.Add(ctx, "./examples/email/pipes/lowercase") // or AddDir, AddManifest
+err = srv.Serve(ctx, listener)                              // until ctx is done; cancels sessions
+```
+
+Every session compiles the pipe with the client's parameters and port
+selection and runs it with `runner.Run`; each port is a bounded
+`stream.Pipe` between the HTTP request and the run, so a slow output reader
+blocks the pipe and a slow pipe stops the server reading the input. Served
+pipes run with exactly `Config.Grants`/`Trusted`. Limits: `IdleTTL`
+(expiry before attachment and the deadline for attaching the remaining ports
+once started), `Retention` (terminal sessions, then `410`), `MaxDuration`,
+`MaxSessions` (`429`), `MaxRequestBytes`, `MaxInputBytes`. A failed or
+cancelled session aborts its open output responses (the client sees a
+truncated transfer) — the `OpenFlange-Status: completed` trailer is sent
+only on a normal end, and the session status is authoritative either way.
+Requests with any query string are rejected with `400`, so that a credential
+can never be put in a URL.
+
 ## References and lockfiles
 
 `resolve.Resolver` implements `pipeline.Resolver` for local, `std:`,
-`builtin:`, `npm:`, `git:`, registry and HTTPS definition references.
+`builtin:`, `npm:`, `git:`, registry and remote pipe (`https://…/pipes/<id>`)
+references. A remote reference resolves to the served definition bound to an
+`http` implementation on that server; its lock entry records the definition's
+`version` and `revision` and the integrity of the served bytes, and a
+`--locked` run still fetches the definition to verify it (`--offline` refuses).
 
 ```go
 r := &resolve.Resolver{Registry: eng.Registry, Root: dir, AllowNetwork: true}
@@ -255,6 +321,11 @@ endless source). The first node error cancels the run; the report says
 which node failed and whether output had already been produced
 (`partialOutput`).
 
-Known gap: the runner does not detect a pipeline that blocks itself, such as
-`std:merge` in `concat` mode over two branches of the same broadcast when
-the waiting branch outgrows its buffer.
+`std:merge` in `concat` mode reads its producers one after the other, so two
+producers that descend from one source (two branches of a broadcast, two
+outputs of one node, or the same pipeline input) would deadlock as soon as
+the stream outgrows the bounded buffers. The compiler refuses that shape
+with `E_UNSUPPORTED` and suggests `mode: interleave`. Known gap: there is no
+general run-time detection of a pipeline that blocks itself (the std
+specification asks for `E_RESOURCE` at run time); a custom pipe that reads
+its inputs strictly in sequence can still stall behind a broadcast.

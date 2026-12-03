@@ -91,10 +91,10 @@ runner refuses with `E_UNSUPPORTED` rather than pretending.
 | Execution plan (`validate --plan`, `--json`) | implemented | validated against the spec's plan schema in tests |
 | Runner: bounded buffers, backpressure, cancellation, timeouts, run report | implemented | 1M-record and bounded-memory tests; goroutine-leak checks |
 | Starlark expressions and scripts | implemented | in-process; step-limited; **no memory limit** |
-| Executables and scripts (`python`, `node`, `r`) over the CLI protocol | partial | one input on stdin, one output on stdout |
-| Multi-port CLI endpoint protocol | **not implemented** | extension point `exec.Adapter.Extra`; reported as `E_UNSUPPORTED` |
-| `http` implementations (HTTP Pipe Protocol client) | **not implemented** | definitions can be locked; execution is `E_UNSUPPORTED` |
-| `openflange serve` | **not implemented** | stub: prints "not yet implemented", exit 2 |
+| Executables and scripts (`python`, `node`, `r`) over the CLI protocol | implemented | stdin/stdout plus the multi-port endpoint protocol below |
+| Multi-port CLI endpoint protocol | implemented | loopback HTTP endpoints, per-execution token in the 0600 config file; tested with a Go helper and with `sh` + `curl` |
+| `http` implementations and `https://…/pipes/<id>` references (HTTP Pipe Protocol client) | implemented | needs `network` + `remoteData` grants; HTTPS only (HTTP for loopback); lockable |
+| `openflange serve` (HTTP Pipe Protocol server), package `httpserver` | implemented | plain HTTP: TLS termination is the operator's job; see [docs/cli.md](docs/cli.md#openflange-serve) |
 | `wasm` implementations | not implemented | `E_UNSUPPORTED` |
 | Standard library: 28 pipes | implemented | manifests match the std v0.1 spec |
 | Windows (`std:window`, `std:window-processing-time`) | implemented | proposed feature of the spec |
@@ -106,7 +106,7 @@ runner refuses with `E_UNSUPPORTED` rather than pretending.
 | `pypi:`, `cran:`, `oci:` references | not implemented | `E_UNSUPPORTED` |
 | Lockfile, `--locked`, integrity | implemented | spec worked example pinned in a test |
 | Portable tests (`openflange test`) | implemented | |
-| Conformance fixtures of the spec repository | passing | see below; cases needing unimplemented features are skipped and counted |
+| Conformance fixtures of the spec repository | passing except batch mode | see below; the spec's experimental declared batch mode (`batch:`) is not implemented yet and its fixtures fail |
 | Platforms | Linux tested | process-group handling is Unix-only; other systems are untested |
 
 Known limitations:

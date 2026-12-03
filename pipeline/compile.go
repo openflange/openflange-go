@@ -1049,7 +1049,7 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 	for _, st := range concatStalls(plan) {
 		c.add(errf(errs.Unsupported, safeyaml.Join(safeyaml.Join("nodes."+st.node, "inputs"), "in"),
 			"node %q concatenates two branches of the same stream: `%s` and `%s` both descend from %s, so the second branch can only be read after the first has ended while their common source cannot proceed without it being read — the pipeline would stall once the stream exceeds the bounded buffers",
-			st.node, st.first, st.second, st.source).WithNode(prefix+st.node).
+			st.node, st.first, st.second, st.source).WithNode(prefix + st.node).
 			WithHint("use `mode: interleave`, or materialise one branch first (for example write it with std:file-sink and concatenate in a second run); OpenFlange never buffers a stream without bound"))
 	}
 	return plan

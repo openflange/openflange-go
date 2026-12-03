@@ -66,17 +66,45 @@ printf '"Alice@Example.COM"\n' | openflange run ./examples/email/pipes/lowercase
 "alice@example.com"
 ```
 
-**2. HTTP** (server side planned; client side available). The HTTP Pipe
-Protocol exposes the same ports as URLs: open a session, `POST` the input
-`text`, `GET` the output `text`.
+**2. HTTP** (available). The HTTP Pipe Protocol exposes the same ports as
+URLs: open a session, `POST` the input `text`, `GET` the output `text`.
 
-- *Calling* a remote pipe from a pipeline works today — see
-  [`python-http-enrich`](python-http-enrich), where the remote end is a
-  small standard-library Python server and the curl exchange is spelled out.
-- *Serving* `lowercase` itself with `openflange serve ./examples/email/pipes/lowercase`
-  is **not available in this build**: `openflange help serve` says
-  "not yet implemented". When it is, the exchange is the one shown in
-  `python-http-enrich/curl-demo.sh` with `lowercase` and `text` in the URLs.
+```sh
+openflange serve ./examples/email/pipes/lowercase        # 127.0.0.1:8080, loopback only, no token
+```
+
+In another terminal (real transcript; `$SID` and `$TOKEN` come from the
+session response and are different every time):
+
+```console
+$ curl -s http://127.0.0.1:8080/pipes | jq -c .
+{"spec":"openflange.org/http/v0.1","pipes":[{"id":"lowercase","version":"0.1.0","title":"Lowercase","url":"http://127.0.0.1:8080/pipes/lowercase"}]}
+$ curl -s -X POST -H 'Content-Type: application/json' \
+    -d '{"version":"0.1.0","inputs":["text"],"outputs":["text"]}' \
+    http://127.0.0.1:8080/pipes/lowercase/sessions > session.json
+$ jq -c 'del(.sessionToken, .urls) | .sessionId = "<id>"' session.json
+{"sessionId":"<id>","expiresAt":"2026-12-03T14:16:16Z","formats":{"inputs":{"text":"application/x-ndjson"},"outputs":{"text":"application/x-ndjson"}}}
+$ SID=$(jq -r .sessionId session.json); TOKEN=$(jq -r .sessionToken session.json)
+$ S=http://127.0.0.1:8080/sessions/$SID
+$ curl -s -H "Authorization: Bearer $TOKEN" $S/outputs/text &
+$ printf '"Alice@Example.COM"\n"BOB@example.org"\n' |
+    curl -s -H "Authorization: Bearer $TOKEN" -X POST -H 'Content-Type: application/x-ndjson' -T - $S/inputs/text
+"alice@example.com"
+"bob@example.org"
+$ curl -s -H "Authorization: Bearer $TOKEN" $S | jq -c '{state, ports}'
+{"state":"completed","ports":{"inputs":{"text":{"state":"completed","records":2,"bytes":36}},"outputs":{"text":{"state":"completed","records":2,"bytes":36}}}}
+```
+
+The output is read while the input is still being sent (`&`), and
+`-X POST` matters: `-T` alone sends `PUT`, which the server answers with
+`405` and `Allow: POST`. The same pipe is a pipeline node from any other
+machine's point of view — `pipe: http://127.0.0.1:8080/pipes/lowercase` with
+`grants: {network: ["127.0.0.1:8080"], remoteData: ["127.0.0.1"]}` — or a
+one-off: `openflange run http://127.0.0.1:8080/pipes/lowercase --trusted`.
+[`scripts/http-protocol-curl-demo.sh`](../scripts/http-protocol-curl-demo.sh)
+runs the whole protocol (token, three concurrent outputs, status, `DELETE`)
+and asserts the results; [`python-http-enrich`](python-http-enrich) shows the
+other direction, a server that is not written in Go.
 
 **3. DataTug** (in development). DataTug imports this repository's Go
 implementation rather than re-implementing the contract, so the same

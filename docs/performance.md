@@ -27,7 +27,32 @@ of magnitude.
 | `FuncCall` — `lowercase` as a scalar function (direct Starlark call) | 1,130 | 8 |
 | `FuncCallStreaming` — `std:select` through the streaming path | 1,630 | 3 |
 
+HTTP Pipe Protocol round trips (`bench_http_test.go`, same machine and
+input, three runs each): the client adapter opens a session on an in-process
+`httpserver` over loopback TCP, POSTs the 100,000 records and reads the
+output back — definition, session, two NDJSON streams and the status per
+iteration.
+
+| Benchmark | Remote pipe | records/s | MB/s | allocs/record |
+|---|---|---:|---:|---:|
+| `HTTPRoundTripPassthrough` | `std:skip` (count 0) | 1,070,000 – 1,140,000 | 127 – 134 | 0.07 |
+| `HTTPRoundTripFilter` | `std:filter` (Starlark expression) | 740,000 – 970,000 | 87 – 115 | 3.1 |
+
+For comparison, a local three-node pipeline with the same filter
+(`PipelineStd3`) runs at about 620,000 – 980,000 records/s: on loopback the
+protocol costs one NDJSON encode and decode per direction and is not the
+bottleneck for pipes that look at their items. One earlier run of the
+passthrough benchmark on the busy machine measured 606,000 records/s.
+Each iteration allocates ≈ 58 MiB in total for ≈ 11 MiB of records (items
+are copied when they are decoded from the socket on both sides).
+
 Other measurements:
+
+- **Two processes over HTTP** (`TestServeLargeStreamBoundedMemory`):
+  1,200,000 records (90 MiB) from `openflange run http://127.0.0.1:…/pipes/lowercase`
+  through a separate `openflange serve` process and back to stdout in 2.1 –
+  3.0 s (≈ 400,000 – 570,000 records/s, 30 – 43 MiB/s); peak resident memory
+  22 – 24 MiB in the client and 27 MiB in the server.
 
 - **Start-up**: `openflange version` takes 14–18 ms wall time including
   process creation (measured by `TestVersionAndStartup`); `version` and
