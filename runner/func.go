@@ -20,6 +20,7 @@ type Func struct {
 	in     chan stream.Batch
 	out    chan stream.Item
 	done   chan struct{}
+	stop   chan struct{} // closed by Close
 	cancel context.CancelFunc
 	once   sync.Once
 	err    error // valid after done is closed
@@ -62,14 +63,13 @@ func NewFunc(ctx context.Context, m *manifest.Manifest, params map[string]any, o
 		return nil, bad
 	}
 	rctx, cancel := context.WithCancel(ctx)
-	f := &Func{in: make(chan stream.Batch), out: make(chan stream.Item, 1), done: make(chan struct{}), cancel: cancel}
+	f := &Func{in: make(chan stream.Batch), out: make(chan stream.Item, 1), done: make(chan struct{}), stop: make(chan struct{}), cancel: cancel}
 	reader := stream.ReaderFunc(func(ctx context.Context) (stream.Batch, error) {
 		select {
-		case b, ok := <-f.in:
-			if !ok {
-				return stream.Batch{}, io.EOF
-			}
+		case b := <-f.in:
 			return b, nil
+		case <-f.stop:
+			return stream.Batch{}, io.EOF
 		case <-ctx.Done():
 			return stream.Batch{}, ctx.Err()
 		}
@@ -96,6 +96,11 @@ func NewFunc(ctx context.Context, m *manifest.Manifest, params map[string]any, o
 
 // Call applies the pipe to one item.
 func (f *Func) Call(ctx context.Context, item stream.Item) (stream.Item, error) {
+	select {
+	case <-f.stop:
+		return stream.Item{}, errs.New(errs.Runtime, "the function pipe is closed")
+	default:
+	}
 	select {
 	case f.in <- stream.BatchOf(item):
 	case <-f.done:
@@ -136,7 +141,7 @@ func (f *Func) Close() error {
 		case <-f.done:
 			err = f.err
 		default:
-			close(f.in)
+			close(f.stop)
 			<-f.done
 			if f.err != nil && errs.CodeOf(f.err) != errs.Cancelled {
 				err = f.err

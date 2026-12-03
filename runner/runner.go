@@ -84,6 +84,7 @@ type run struct {
 	nodes    map[string]*nodeRun
 	order    []string
 	diagMu   sync.Mutex
+	buffers  map[string]*stream.Pipe // edge "from -> to" → its bounded buffer
 }
 
 func newRunID() string {
@@ -103,7 +104,7 @@ func Run(ctx context.Context, plan *pipeline.Plan, opts Options) (*Report, error
 	}
 	r := &run{opts: opts, start: time.Now(), nodes: map[string]*nodeRun{}}
 	rep := &Report{RunID: opts.RunID, State: Pending, StartedAt: r.start.UTC(), Nodes: map[string]*NodeReport{},
-		Conversions: []pipeline.Conversion{}, Inputs: map[string]*PortReport{}, Outputs: map[string]*PortReport{}}
+		Conversions: []pipeline.Conversion{}, Inputs: map[string]*PortReport{}, Outputs: map[string]*PortReport{}, Buffers: map[string]BufferReport{}}
 	plan.Walk(func(path string, n *pipeline.Node) {
 		nr := &nodeRun{id: path, plan: n, ins: map[string]*portStat{}, outs: map[string]*portStat{}}
 		nr.state.Store(Pending)
@@ -124,6 +125,11 @@ func Run(ctx context.Context, plan *pipeline.Plan, opts Options) (*Report, error
 	finish := func(state State, e *errs.Error) (*Report, error) {
 		now := time.Now()
 		rep.State, rep.Error = state, e
+		r.mu.Lock()
+		for name, p := range r.buffers {
+			rep.Buffers[name] = BufferReport{Capacity: p.Capacity(), HighWater: p.HighWater()}
+		}
+		r.mu.Unlock()
 		rep.Duration = now.Sub(r.start)
 		rep.DurationMs = rep.Duration.Milliseconds()
 		for id, nr := range r.nodes {
@@ -537,6 +543,12 @@ func (r *run) level(ctx context.Context, plan *pipeline.Plan, prefix string, ext
 			continue
 		}
 		p := stream.NewPipe(capacity)
+		r.mu.Lock()
+		if r.buffers == nil {
+			r.buffers = map[string]*stream.Pipe{}
+		}
+		r.buffers[prefix+e.From.String()+" -> "+prefix+e.To.String()] = p
+		r.mu.Unlock()
 		fan.cons = append(fan.cons, &consumer{w: p, pipe: p})
 		fan.grp.open++
 		dst.ins[e.To.Port] = append(dst.ins[e.To.Port], &countingReader{r: p, stat: stat, pipe: p})

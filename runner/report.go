@@ -53,6 +53,16 @@ type Report struct {
 	Outputs map[string]*PortReport `json:"-"`
 	// Duration is the precise run duration.
 	Duration time.Duration `json:"-"`
+	// Buffers reports, per internal edge ("from -> to"), the capacity of its
+	// bounded buffer and the largest number of batches ever queued in it.
+	// Not part of the JSON shape; used to verify bounded memory.
+	Buffers map[string]BufferReport `json:"-"`
+}
+
+// BufferReport describes the bounded buffer of one edge, in batches.
+type BufferReport struct {
+	Capacity  int
+	HighWater int
 }
 
 // NodeReport is the per-node part of a Report. Nested nodes of composites

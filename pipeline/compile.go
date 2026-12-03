@@ -494,13 +494,13 @@ func permissionError(pipe string, miss []string) *errs.Error {
 		case "remoteData":
 			flags = append(flags, "--grant remoteData="+grantVal(v))
 		case "filesystem.read":
-			flags = append(flags, "--grant fs.read="+grantVal(v))
+			flags = append(flags, "--grant filesystem.read="+grantVal(v))
 		case "filesystem.write":
-			flags = append(flags, "--grant fs.write="+grantVal(v))
+			flags = append(flags, "--grant filesystem.write="+grantVal(v))
 		case "environment":
-			flags = append(flags, "--grant env="+v)
+			flags = append(flags, "--grant environment="+v)
 		case "secrets":
-			flags = append(flags, "--grant secret="+v)
+			flags = append(flags, "--grant secrets="+v)
 		}
 	}
 	return e.WithHint("grant it with `%s` (or `grants:` on the node), or run with `--trusted`", strings.Join(flags, " "))
@@ -1186,7 +1186,7 @@ func (c *compiler) nodeParams(st *nodeState, enclosing map[string]any, f *File,
 		case BindEnv:
 			if !manifest.NameAllowed(st.def.Grants.Union(c.run).Environment, b.Name) {
 				c.add(errf(errs.Permission, at, "`$env: %s` needs the `environment` grant for %s", b.Name, b.Name).
-					WithHint("add `grants: {environment: [%s]}` to the node or run with `--grant env=%s`", b.Name, b.Name))
+					WithHint("add `grants: {environment: [%s]}` to the node or run with `--grant environment=%s`", b.Name, b.Name))
 				continue
 			}
 			s, ok := c.o.Env(b.Name)
