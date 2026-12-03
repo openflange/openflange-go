@@ -13,6 +13,7 @@ Loopback only, no authentication: session ids are unguessable capabilities
 """
 import hashlib
 import json
+import os
 import queue
 import secrets
 import socket
@@ -402,11 +403,15 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
+    args = sys.argv[1:]
+    if "--exit-on-stdin-eof" in args:       # for test harnesses: stop when the parent goes away
+        args.remove("--exit-on-stdin-eof")
+        threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(0)), daemon=True).start()
     port = PORT
-    if len(sys.argv) == 3 and sys.argv[1] == "--port":
-        port = int(sys.argv[2])
-    elif len(sys.argv) != 1:
-        sys.exit("usage: server.py [--port N]")
+    if len(args) == 2 and args[0] == "--port":
+        port = int(args[1])
+    elif args:
+        sys.exit("usage: server.py [--port N] [--exit-on-stdin-eof]")
     server = Server((HOST, port), Handler)
     print("enrich-email (revision %s) on http://%s:%d — loopback only, Ctrl-C to stop" % (REVISION, HOST, port),
           file=sys.stderr, flush=True)

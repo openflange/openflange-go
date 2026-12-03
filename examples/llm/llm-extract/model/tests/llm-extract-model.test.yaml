@@ -1,0 +1,12 @@
+# requires: python3
+spec: openflange.org/test/v0.1
+tests:
+  - name: one candidate object per record — not validated here
+    grants: {subprocess: true}
+    inputs:
+      feedback: {values: [{id: 1, text: "4/5. Delivery was quick."}, {id: 2, text: "9 stars!"}, {id: 3, text: "hm"}]}
+    expect:
+      outputs:
+        candidates:
+          count: 3
+          schema: {type: object, required: [id, rating, topic, email]}

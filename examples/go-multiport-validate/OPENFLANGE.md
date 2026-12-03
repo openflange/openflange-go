@@ -58,8 +58,8 @@ file. See [README.md](README.md) for input → command → output.
   local part, a non-empty domain and no whitespace. This is a plausibility
   check, not proof that the mailbox exists.
 - Valid records are passed through byte for byte (numbers keep every digit).
-- A line that is not JSON fails the run (`E_RUNTIME`): that is a broken
-  stream, not a bad record.
+- A line that is not JSON fails the run (the runner reports `E_FORMAT`): that
+  is a broken stream, not a bad record.
 - `rejected` is a **required** output; `stats` is optional and costs nothing
   when it is not connected.
 - Build the binary first: `go build -o examples/go-multiport-validate/bin/validate-email ./examples/go-multiport-validate`.

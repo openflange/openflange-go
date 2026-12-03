@@ -1,7 +1,7 @@
 # requires: python3, http-client, server
 # These tests need server.py listening on 127.0.0.1:8765 and a runner with the
 # HTTP client adapter. scripts/run-examples.sh and examples_test.go start the
-# server; they skip this file, visibly, when the adapter is missing.
+# server, and skip this file, visibly, when either is missing.
 spec: openflange.org/test/v0.1
 pipe: ../pipeline.yaml
 tests:

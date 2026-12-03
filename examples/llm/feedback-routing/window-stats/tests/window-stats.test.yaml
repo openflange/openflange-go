@@ -1,0 +1,12 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: count, mean, min and max of one window
+    inputs:
+      windows:
+        values:
+          - {window: {index: 0, partition: null, start: 0, end: 2, final: true, partial: true}, items: [{value: 0.5}, {value: 1}, {value: 0.75}]}
+    expect:
+      outputs:
+        stats:
+          values: [{count: 3, mean: 0.75, min: 0.5, max: 1}]
+          tolerance: 1e-9

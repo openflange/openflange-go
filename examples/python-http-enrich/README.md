@@ -72,11 +72,12 @@ input done 204
 | the output reader disconnects | session `cancelled` (`E_CANCELLED`) |
 | `DELETE /sessions/{id}` | `204`, session `cancelled`; repeating it is also `204` |
 
-## In a pipeline — pending the runner's HTTP client adapter
+## In a pipeline
 
 [`pipeline.yaml`](pipeline.yaml) references the remote pipe through the
 client-side manifest [`enrich-email/OPENFLANGE.md`](enrich-email/OPENFLANGE.md)
-(`implementation.type: http`) and grants it exactly the loopback destination:
+(`implementation.type: http`), grants it exactly the loopback destination,
+and filters the result with a local pipe:
 
 ```yaml
 enrich:
@@ -88,17 +89,43 @@ enrich:
     remoteData: ["127.0.0.1"]
 ```
 
-**Status: written to the specification, not yet run.** The `openflange`
-binary this example was built against has no HTTP client adapter:
+```sh
+python3 examples/python-http-enrich/server.py & sleep 1; printf '%s\n' '{"id":1,"email":"Alice@Example.COM"}' '{"id":2,"email":"not-an-address"}' '{"id":3,"email":"bob@example.org"}' | openflange run ./examples/python-http-enrich/pipeline.yaml; kill %1
+```
+```json
+{"id":1,"email":"Alice@Example.COM","domain":"example.com"}
+{"id":3,"email":"bob@example.org","domain":"example.org"}
+```
+
+The run report (`--report`) records where the node ran and which revision
+answered: `"server":"127.0.0.1:8765","revision":"eefd7d08dcfa","version":"0.1.0"`.
+
+Without the grants the runner refuses before any connection is made:
 
 ```
-E_UNSUPPORTED: node "enrich": this runner has no adapter for implementation type "http"
+E_PERMISSION: node "enrich-email": pipe "enrich-email" needs permissions that were not granted: network: 127.0.0.1:8765; remoteData: 127.0.0.1
 ```
 
-The tests under `tests/` and `enrich-email/tests/` are therefore **pending**;
-`scripts/run-examples.sh` starts the server and runs them as soon as
-`openflange version --capabilities` lists an `http` adapter, and says so when
-it skips them. Until then only the curl exchange above is verified.
+and without the server the run fails, it does not hang:
+
+```
+E_RUNTIME: request to 127.0.0.1:8765 failed: dial tcp 127.0.0.1:8765: connect: connection refused (node enrich)
+```
+
+This part needs a runner whose `openflange version --capabilities` lists the
+`http` adapter; an older build answers `E_UNSUPPORTED`, and
+`scripts/run-examples.sh` then skips these tests and says why.
+
+## Test
+
+The tests need the server running (the two harnesses start it themselves):
+
+```sh
+python3 examples/python-http-enrich/server.py & sleep 1; openflange test ./examples/python-http-enrich/tests/python-http-enrich.test.yaml ./examples/python-http-enrich/enrich-email; kill %1
+```
+```
+ok 5 tests passed in 2 files
+```
 
 ## Good to know
 

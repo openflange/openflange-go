@@ -2,8 +2,8 @@
 
 **Question:** stdin and stdout are one input and one output — how does a
 program write *three* streams? **It keeps stdout for the main one and POSTs
-the others to loopback endpoints the runner hands it.** No SDK: 250 lines of
-Go standard library.
+the others to loopback endpoints the runner hands it.** No SDK: under 300 lines of
+Go, standard library only.
 
 Needs: Go (to build the program). Commands run from the repository root.
 
@@ -77,7 +77,7 @@ validate-email: record 2 is invalid (expected exactly one @) and the rejected ou
   until it is bound, and a pipeline must connect it or say `discard: true`.
 - Valid records are passed through byte for byte: a 30-digit `id` keeps
   every digit (tested).
-- A line that is not JSON fails the run (`E_RUNTIME`).
+- A line that is not JSON fails the run (the runner reports `E_FORMAT`).
 - The token is read from the config file and sent only to the loopback
   endpoints (proxy settings are ignored); it is never logged.
 - Permissions: `subprocess`. A subprocess is not a sandbox.
