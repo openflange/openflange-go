@@ -13,6 +13,7 @@ go build -o openflange ./cmd/openflange && export PATH="$PWD:$PATH"
 |---|---|---|---|
 | [`email/`](email) | What do a pipe, a composite pipe and a branching pipeline look like? | none | verified |
 | [`starlark-transform/`](starlark-transform) | How do I write a multi-statement transformation that runs in-process, with no permissions? | none | verified |
+| [`etl-csv/`](etl-csv) | What does a complete ETL job — CSV in, clean, validate, aggregate, CSV out — look like as one pipeline? | none | verified |
 | [`r-summary/`](r-summary) | Can the R script I already have be a pipe, unchanged? | Rscript + jsonlite | verified |
 | [`r-moving-window/`](r-moving-window) | How do I run window statistics in R without loading the whole stream? | Rscript + jsonlite | verified |
 | [`duckdb-sql/`](duckdb-sql) | Can a SQL query (aggregation, window functions) be a pipe? | duckdb CLI | verified |

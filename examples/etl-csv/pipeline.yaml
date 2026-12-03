@@ -1,0 +1,55 @@
+spec: openflange.org/pipeline/v0.1
+nodes:
+  decode:
+    pipe: std:csv-decode
+    inputs:
+      in: {from: inputs.csv}
+  clean:
+    pipe: std:map
+    inputs:
+      in: {from: decode.outputs.out}
+    parameters:
+      expr: 'dict(item, customer=item["customer"].strip().lower())'
+  check:
+    pipe: std:validate-schema
+    inputs:
+      in: {from: clean.outputs.out}
+    parameters:
+      schema:
+        type: object
+        required: [order_id, customer, day, amount_cents, status]
+        properties:
+          customer: {type: string, minLength: 1}
+          day: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+          amount_cents: {type: string, pattern: "^[0-9]+$"}
+          status: {enum: [paid, refunded]}
+  typed:
+    pipe: std:cast
+    inputs:
+      in: {from: check.outputs.valid}
+    parameters:
+      fields: {order_id: integer, amount_cents: integer}
+  paid:
+    pipe: std:filter
+    inputs:
+      in: {from: typed.outputs.out}
+    parameters:
+      expr: 'item["status"] == "paid"'
+  group:
+    pipe: std:window
+    inputs:
+      in: {from: paid.outputs.out}
+    parameters:
+      size: 1000000
+      partitionBy: 'item["customer"]'
+  total:
+    pipe: ./pipes/total-per-group
+    inputs:
+      groups: {from: group.outputs.out}
+  encode:
+    pipe: std:csv-encode
+    inputs:
+      in: {from: total.outputs.totals}
+outputs:
+  totals: {from: encode.outputs.out}
+  rejected: {from: check.outputs.rejected}

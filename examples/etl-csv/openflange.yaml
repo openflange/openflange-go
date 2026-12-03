@@ -1,0 +1,6 @@
+# Package index of the orders ETL example.
+spec: openflange.org/package/v0.1
+default: .
+pipes:
+  - .
+  - pipes/total-per-group

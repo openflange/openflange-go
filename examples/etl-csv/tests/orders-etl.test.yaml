@@ -1,0 +1,59 @@
+spec: openflange.org/test/v0.1
+pipe: ..
+tests:
+  - name: cleans names, routes bad rows, totals paid orders per customer
+    inputs:
+      csv:
+        text: |
+          order_id,customer,day,amount_cents,status
+          1, Ada ,2026-12-01,1000,paid
+          2,bob,2026-12-01,550,paid
+          3,ADA,2026-12-02,3200,paid
+          4,bob,2026-12-02,12.5,paid
+          5,bob,2026-12-02,900,refunded
+    expect:
+      outputs:
+        totals: {text: "customer,orders,total_cents\nada,2,4200\nbob,1,550\n"}
+        rejected:
+          count: 1
+          schema:
+            type: object
+            required: [item, errors]
+            properties:
+              item: {type: object, properties: {order_id: {const: "4"}}}
+              errors: {type: array, minItems: 1, items: {type: object, required: [path, message]}}
+
+  - name: a header row alone gives empty output
+    inputs:
+      csv: {text: "order_id,customer,day,amount_cents,status\n"}
+    expect:
+      outputs:
+        totals: {text: ""}
+        rejected: {count: 0}
+
+  - name: large totals stay exact
+    inputs:
+      csv:
+        text: |
+          order_id,customer,day,amount_cents,status
+          1,ada,2026-12-01,9007199254740993,paid
+          2,ada,2026-12-02,9007199254740993,paid
+    expect:
+      outputs:
+        totals: {text: "customer,orders,total_cents\nada,2,18014398509481986\n"}
+
+  - name: without a rejected consumer a bad row fails the run
+    inputs:
+      csv: {text: "order_id,customer,day,amount_cents,status\n1,ada,yesterday,1000,paid\n"}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+      outputs:
+        rejected: {disabled: true}
+
+  - name: a ragged CSV row is a format error
+    inputs:
+      csv: {text: "order_id,customer,day,amount_cents,status\n1,ada\n"}
+    expect:
+      status: failed
+      error: {code: E_FORMAT}
