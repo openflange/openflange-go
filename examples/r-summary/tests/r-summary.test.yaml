@@ -1,0 +1,82 @@
+spec: openflange.org/test/v0.1
+tests:
+  - name: 10, 20, 30 gives count 3, mean 20, median 20, sd 10
+    grants: {subprocess: true}
+    inputs:
+      records: {file: values.ndjson}
+    expect:
+      outputs:
+        summary:
+          values: [{count: 3, mean: 20, median: 20, sd: 10}]
+
+  - name: non-integer statistics are compared with a tolerance
+    grants: {subprocess: true}
+    inputs:
+      records: {values: [{value: 1}, {value: 2}, {value: 2}]}
+    expect:
+      outputs:
+        summary:
+          values: [{count: 3, mean: 1.6666666667, median: 2, sd: 0.5773502692}]
+          tolerance: 1e-9
+
+  - name: empty input is a valid dataset with null statistics
+    grants: {subprocess: true}
+    inputs:
+      records: {values: []}
+    expect:
+      outputs:
+        summary:
+          values: [{count: 0, mean: null, median: null, sd: null}]
+
+  - name: a single value has no standard deviation
+    grants: {subprocess: true}
+    inputs:
+      records: {values: [{value: 42}]}
+    expect:
+      outputs:
+        summary:
+          values: [{count: 1, mean: 42, median: 42, sd: null}]
+
+  - name: a non-numeric value fails the run by default
+    grants: {subprocess: true}
+    inputs:
+      records: {values: [{value: 10}, {value: "ten"}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+
+  - name: a missing value fails the run by default
+    grants: {subprocess: true}
+    inputs:
+      records: {values: [{value: 10}, {other: 1}]}
+    expect:
+      status: failed
+      error: {code: E_RUNTIME}
+
+  - name: onInvalid=skip leaves invalid records out and counts them
+    grants: {subprocess: true}
+    parameters: {onInvalid: skip}
+    inputs:
+      records:
+        values: [{value: 10}, {value: "ten"}, {}, {value: null}, {value: true}, {value: 30}]
+    expect:
+      outputs:
+        summary:
+          values: [{count: 2, mean: 20, median: 20, sd: 14.142135623731, skipped: 4}]
+          tolerance: 1e-9
+
+  - name: an unknown onInvalid is refused before the run
+    grants: {subprocess: true}
+    parameters: {onInvalid: ignore}
+    inputs:
+      records: {values: []}
+    expect:
+      status: failed
+      error: {code: E_PARAM}
+
+  - name: without the subprocess grant the pipe is refused
+    inputs:
+      records: {values: [{value: 1}]}
+    expect:
+      status: failed
+      error: {code: E_PERMISSION}
