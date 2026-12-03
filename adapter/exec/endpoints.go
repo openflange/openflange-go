@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -21,8 +23,8 @@ import (
 )
 
 // Endpoints is the baseline transport for additional ports
-// (openflange.org/cli/v0.1 §6): one authenticated HTTP listener on
-// 127.0.0.1 per node execution. The executable GETs each additional input
+// (openflange.org/cli/v0.1 §6) and for usage reporting (§5.3): one
+// authenticated HTTP listener on 127.0.0.1 per node execution. The executable GETs each additional input
 // (the response body is the stream) and POSTs each additional output (the
 // request body is the stream), sending `Authorization: Bearer <token>`.
 //
@@ -136,6 +138,99 @@ func (e *Endpoints) Start(ctx context.Context, n *adapter.Node, nio *adapter.IO,
 
 func (s *epSession) stop() { s.stopOnce.Do(func() { _ = s.srv.Close() }) }
 
+// UsageURL implements UsageSession: every session accepts usage counters.
+func (s *epSession) UsageURL() string { return s.base + usagePath }
+
+const (
+	usagePath = "/usage"
+	// maxUsageBody bounds one usage report.
+	maxUsageBody = 64 << 10
+)
+
+// serveUsage accepts usage counters (cli/v0.1 section 5.3): the body is one
+// or more JSON objects whose members are numbers (summed per member name in
+// the node's run report) or short strings (labels such as a model name; the
+// last value wins). The payload is never logged and never echoed; a refused
+// report does not affect the run.
+func (s *epSession) serveUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		epError(w, http.StatusMethodNotAllowed, errs.New(errs.Protocol, "the usage endpoint accepts POST only"))
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); stream.CanonicalMediaType(ct) != "application/json" && stream.CanonicalMediaType(ct) != stream.MediaNDJSON {
+		epError(w, http.StatusUnsupportedMediaType, errs.New(errs.Media, "the usage endpoint expects Content-Type application/json"))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxUsageBody+1))
+	if err != nil {
+		epError(w, http.StatusBadRequest, errs.New(errs.Protocol, "the usage report was cut off"))
+		return
+	}
+	if len(body) > maxUsageBody {
+		epError(w, http.StatusRequestEntityTooLarge, errs.New(errs.Resource, "a usage report is at most %d bytes", maxUsageBody))
+		return
+	}
+	reports, perr := parseUsage(body)
+	if perr != nil {
+		epError(w, http.StatusBadRequest, perr)
+		return
+	}
+	for _, u := range reports {
+		s.io.ReportUsage(u)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// parseUsage decodes one or more JSON objects of usage counters. The error
+// names positions and member counts only, never values.
+func parseUsage(body []byte) ([]map[string]any, *errs.Error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var out []map[string]any
+	for {
+		var raw any
+		if err := dec.Decode(&raw); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, errs.New(errs.Format, "usage report %d is not valid JSON", len(out)+1)
+		}
+		obj, ok := raw.(map[string]any)
+		if !ok {
+			return nil, errs.New(errs.Format, "usage report %d is not a JSON object", len(out)+1).
+				WithHint("POST an object of counters such as {\"requests\": 1, \"inputTokens\": 1200}")
+		}
+		if len(obj) > 64 {
+			return nil, errs.New(errs.Resource, "usage report %d has more than 64 members", len(out)+1)
+		}
+		u := make(map[string]any, len(obj))
+		for k, v := range obj {
+			switch t := v.(type) {
+			case json.Number:
+				if i, err := t.Int64(); err == nil {
+					u[k] = i
+				} else if f, err := t.Float64(); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
+					u[k] = f
+				} else {
+					return nil, errs.New(errs.Format, "usage report %d: a counter is not a finite number", len(out)+1)
+				}
+			case string:
+				if len(t) > 256 {
+					return nil, errs.New(errs.Resource, "usage report %d: a label is longer than 256 bytes", len(out)+1)
+				}
+				u[k] = t
+			default:
+				return nil, errs.New(errs.Format, "usage report %d: members must be numbers (counters) or strings (labels)", len(out)+1)
+			}
+		}
+		out = append(out, u)
+	}
+	if len(out) == 0 {
+		return nil, errs.New(errs.Format, "the usage report is empty")
+	}
+	return out, nil
+}
+
 // Port implements ExtraSession.
 func (s *epSession) Port(name string) PortConfig {
 	if p, ok := s.ports["inputs/"+name]; ok {
@@ -225,6 +320,10 @@ func (s *epSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		epError(w, http.StatusUnauthorized, errs.New(errs.Permission, "missing or wrong bearer token").
 			WithHint("send `Authorization: Bearer <token>` with the token from the file named by OPENFLANGE_CONFIG"))
+		return
+	}
+	if r.URL.Path == usagePath {
+		s.serveUsage(w, r)
 		return
 	}
 	p := s.ports[strings.TrimPrefix(r.URL.Path, "/")]

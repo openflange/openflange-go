@@ -19,6 +19,7 @@ implementation:
   type: script
   language: python
   path: summarise.py
+  usage: true
 permissions:
   subprocess: true
 ---
@@ -35,8 +36,10 @@ Generative AI as an ordinary pipe: records in, **text out** (`kind: text`,
   deterministic its tests can compare text exactly — a real model's cannot.
 - Dataset scope: a summary needs every record before the first word.
 - A record without a string `text` fails the run (`E_RUNTIME`).
-- **Usage** is one `usage {...}` line on stderr (counts only; texts are never
-  logged).
+- **Usage** (counts only; texts are never logged) is reported to the runner's
+  usage endpoint — the manifest says `usage: true` — and appears under
+  `usage` in the run report. Without the endpoint it is one `usage {...}`
+  line on stderr.
 - Real providers with this same contract: `../llm-summarise-anthropic`
   (opt-in, costs money, sends data) and `../llm-summarise-ollama` (local).
 

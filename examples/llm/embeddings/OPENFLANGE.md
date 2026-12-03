@@ -43,6 +43,7 @@ implementation:
   type: script
   language: python
   path: embed.py
+  usage: true
 permissions:
   subprocess: true
 ---

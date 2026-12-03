@@ -187,8 +187,13 @@ type Implementation struct {
 	Stdin      string            `json:"stdin,omitempty"`      // executable
 	Stdout     string            `json:"stdout,omitempty"`     // executable
 	Env        map[string]string `json:"env,omitempty"`        // executable
-	URL        string            `json:"url,omitempty"`        // http
-	Pipe       string            `json:"pipe,omitempty"`       // http
+	// Usage opts a subprocess implementation (executable, or script in r,
+	// python or node) into the usage-reporting endpoint of the CLI protocol
+	// (cli/v0.1 section 5.3): the runner then offers `usage.url` in the
+	// configuration document. Experimental.
+	Usage bool   `json:"usage,omitempty"`
+	URL   string `json:"url,omitempty"`  // http
+	Pipe  string `json:"pipe,omitempty"` // http
 }
 
 // Permissions is both what a pipe declares it needs and what a consumer

@@ -8,6 +8,7 @@ A real provider would replace `complete()` and nothing else: the reply is
 treated as untrusted text either way.
 """
 import json
+import os
 import sys
 
 PROMPT = ('Classify the sentiment of this customer feedback. Reply with JSON only: '
@@ -57,6 +58,27 @@ def parse_reply(reply: str):
     return label, confidence
 
 
+def report_usage(usage):
+    """Reports usage counters to the runner (CLI protocol, usage endpoint).
+
+    Counts and labels only — never prompts, replies or records. The runner
+    offers the endpoint because the manifest says `usage: true`; the counters
+    then appear under `usage` in the run report. Without the endpoint (run by
+    hand, or by a runner that does not offer it) the fallback is one
+    `usage {...}` line on stderr.
+    """
+    try:
+        import urllib.request
+        with open(os.environ["OPENFLANGE_CONFIG"], encoding="utf-8") as f:
+            cfg = json.load(f)
+        request = urllib.request.Request(
+            cfg["usage"]["url"], data=json.dumps(usage).encode(), method="POST",
+            headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"})
+        urllib.request.urlopen(request, timeout=5).close()
+    except (KeyError, OSError, ValueError):
+        print("usage " + json.dumps(usage, separators=(",", ":")), file=sys.stderr)
+
+
 def main() -> int:
     usage = {"provider": "mock", "model": "mock-sentiment-1", "requests": 0, "inputTokens": 0, "outputTokens": 0}
     for n, line in enumerate(sys.stdin, 1):
@@ -80,9 +102,7 @@ def main() -> int:
         sys.stdout.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
         sys.stdout.flush()                               # streams: one answer per record
 
-    # Usage goes to the diagnostics channel (stderr). Counts only — never
-    # prompts, replies or records.
-    print("usage " + json.dumps(usage, separators=(",", ":")), file=sys.stderr)
+    report_usage(usage)                                  # counts only — never prompts, replies or records
     return 0
 
 

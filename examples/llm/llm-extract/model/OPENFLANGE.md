@@ -19,6 +19,7 @@ implementation:
   type: script
   language: python
   path: extract.py
+  usage: true
 permissions:
   subprocess: true
 ---
@@ -31,7 +32,8 @@ whatever the model said — possibly `"rating": null`, possibly `"rating": 9`.
 The parent pipeline validates it with `std:validate-schema`.
 
 The provider in [`extract.py`](extract.py) is a **mock** (regular
-expressions; deterministic, offline, free; not a real model). Usage is one
-`usage {...}` line on stderr; texts are never logged.
+expressions; deterministic, offline, free; not a real model). Usage is
+reported to the runner's usage endpoint (`usage: true`; the fallback is one
+`usage {...}` line on stderr); texts are never logged.
 
 Permissions: `subprocess` (it starts `python3`). No network, no secrets.

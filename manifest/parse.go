@@ -657,8 +657,13 @@ func decodeImplementation(d *safeyaml.Decoder, v any, mf *Manifest) Implementati
 			d.Errf(errs.Manifest, path, "an expression implementation needs exactly one input and one output (found %d and %d); use a script for more ports", len(mf.Inputs), len(mf.Outputs))
 		}
 	case ImplScript:
-		d.Known(m, path, true, "type", "language", "path", "entrypoint")
+		d.Known(m, path, true, "type", "language", "path", "entrypoint", "usage")
 		im.Language = d.Str(m, path, "language")
+		im.Usage = d.Bool(m, path, "usage", false)
+		if _, sub := ScriptInterpreters[im.Language]; im.Usage && !sub {
+			d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, safeyaml.Join(path, "usage"), "`usage: true` is for implementations that run as a process (executable, or script in r, python or node), not for %s scripts", im.Language).
+				WithHint("the usage endpoint belongs to the CLI protocol; remove `usage`"))
+		}
 		im.Path = d.Str(m, path, "path")
 		im.Entrypoint = d.Str(m, path, "entrypoint")
 		if im.Entrypoint == "" {
@@ -671,7 +676,8 @@ func decodeImplementation(d *safeyaml.Decoder, v any, mf *Manifest) Implementati
 		need("language", im.Language)
 		need("path", im.Path)
 	case ImplExecutable:
-		d.Known(m, path, true, "type", "command", "stdin", "stdout", "env")
+		d.Known(m, path, true, "type", "command", "stdin", "stdout", "env", "usage")
+		im.Usage = d.Bool(m, path, "usage", false)
 		im.Command = d.StrList(m, path, "command")
 		if len(im.Command) == 0 || im.Command[0] == "" {
 			d.Errf(errs.Manifest, path, "implementation type \"executable\" needs a non-empty `command` list (argv; no shell)")

@@ -63,6 +63,62 @@ func TestExamples(t *testing.T) {
 		}
 	})
 
+	// The mock LLM pipes report usage through the usage endpoint of the CLI
+	// protocol: the counters are in the run report, not on stderr.
+	t.Run("usage/llm", func(t *testing.T) {
+		e.require(t, "python3")
+		for pipe, want := range map[string]map[string]any{
+			"llm/llm-summarise":               {"provider": "mock", "model": "mock-summary-1", "requests": 1.0, "inputTokens": 43.0, "outputTokens": 22.0},
+			"llm/classify-feedback-llm/label": {"provider": "mock", "model": "mock-sentiment-1", "requests": 6.0},
+			"llm/llm-extract/model":           {"provider": "mock", "model": "mock-extract-1", "requests": 6.0, "inputTokens": 43.0},
+			"llm/embeddings":                  {"provider": "mock", "model": "mock-hash-embedding-1", "requests": 6.0},
+		} {
+			report := filepath.Join(t.TempDir(), "report.json")
+			cmd := exec.Command(e.openflange, "run", filepath.FromSlash(pipe), "--grant", "subprocess", "--report", report)
+			cmd.Env = append(os.Environ(), "NO_COLOR=1")
+			in, err := os.Open(filepath.Join("llm", "feedback.ndjson"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stdin = in
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			err = cmd.Run()
+			in.Close()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", pipe, err, stderr.String())
+			}
+			var rep struct {
+				Nodes map[string]struct {
+					Usage map[string]any `json:"usage"`
+				} `json:"nodes"`
+			}
+			data, _ := os.ReadFile(report)
+			if err := json.Unmarshal(data, &rep); err != nil || len(rep.Nodes) != 1 {
+				t.Fatalf("%s: report: %v\n%s", pipe, err, data)
+			}
+			for _, n := range rep.Nodes {
+				for k, v := range want {
+					if n.Usage[k] != v {
+						t.Errorf("%s: usage.%s = %v, want %v (usage: %v)", pipe, k, n.Usage[k], v, n.Usage)
+					}
+				}
+			}
+			if strings.Contains(stderr.String(), "usage {") {
+				t.Errorf("%s: the stderr fallback was used although the endpoint is offered:\n%s", pipe, stderr.String())
+			}
+		}
+		// run by hand (no configuration document): the stderr line is the fallback
+		cmd := exec.Command("python3", filepath.Join("llm", "llm-summarise", "summarise.py"))
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		cmd.Stdin = strings.NewReader(`{"id":1,"text":"late delivery"}` + "\n")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil || !strings.Contains(stderr.String(), `usage {"provider":"mock","model":"mock-summary-1","requests":1,"inputTokens":2`) {
+			t.Errorf("fallback: %v, stderr %q", err, stderr.String())
+		}
+	})
+
 	manifests, tests := discover(t)
 
 	for _, manifest := range manifests {

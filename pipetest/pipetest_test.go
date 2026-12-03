@@ -657,3 +657,65 @@ func TestInvokerBatch(t *testing.T) {
 `, nil, withBatch)
 	wantPass(t, res, "plain")
 }
+
+// Structural assertions on text outputs (test/v0.1 section 5): minLength and
+// maxLength count Unicode code points of the whole output; pattern is an
+// unanchored regular expression over the whole output.
+func TestTextAssertions(t *testing.T) {
+	res := runTests(t, "shout", `
+  - name: all three hold
+    inputs: {text: {text: "wörld one\nline two\n"}}
+    expect: {outputs: {text: {minLength: 19, maxLength: 19, pattern: "^WÖRLD ONE\\nLINE \\w+\\n$"}}}
+  - name: code points not bytes
+    inputs: {text: {text: "äöü€"}}
+    expect: {outputs: {text: {minLength: 4, maxLength: 4}}}
+  - name: unanchored pattern matches anywhere
+    inputs: {text: {text: "the summary mentions delivery twice"}}
+    expect: {outputs: {text: {pattern: "DELIVERY"}}}
+  - name: combined with exact text
+    inputs: {text: {text: "abc"}}
+    expect: {outputs: {text: {text: "ABC", minLength: 1, pattern: "^[A-Z]+$"}}}
+  - name: empty output and zero bounds
+    inputs: {text: {text: ""}}
+    expect: {outputs: {text: {minLength: 0, maxLength: 0, pattern: "^$"}}}
+  - name: too short
+    inputs: {text: {text: "abc"}}
+    expect: {outputs: {text: {minLength: 4}}}
+  - name: too long
+    inputs: {text: {text: "abcdef"}}
+    expect: {outputs: {text: {maxLength: 5}}}
+  - name: no match
+    inputs: {text: {text: "abc"}}
+    expect: {outputs: {text: {pattern: "^[0-9]+$"}}}
+`, nil, nil)
+	wantPass(t, res, "all three hold", "code points not bytes", "unanchored pattern matches anywhere", "combined with exact text", "empty output and zero bounds")
+	wantFail(t, res, "too short", "the text has 3 code points; minLength is 4")
+	wantFail(t, res, "too long", "the text has 6 code points; maxLength is 5")
+	wantFail(t, res, "no match", "does not match the pattern ^[0-9]+$")
+
+	// on a port that is not text they are an error of the test
+	res = runTests(t, "router", `
+  - name: not a text port
+    inputs: {item: {values: ["a"]}}
+    expect: {outputs: {out: {minLength: 1}}}
+`, nil, nil)
+	wantFail(t, res, "not a text port", "assertions for text outputs")
+
+	// malformed assertions are errors of the test file (E_MANIFEST)
+	for name, out := range map[string]string{
+		"negative":         "{minLength: -1}",
+		"not an integer":   "{maxLength: 1.5}",
+		"string length":    `{minLength: "3"}`,
+		"min above max":    "{minLength: 5, maxLength: 4}",
+		"bad regexp":       `{pattern: "("}`,
+		"look-ahead":       `{pattern: "a(?=b)"}`,
+		"back-reference":   `{pattern: "(a)\\1"}`,
+		"pattern not text": "{pattern: 5}",
+		"with disabled":    "{disabled: true, minLength: 1}",
+	} {
+		root := project(t, map[string]string{"shout/tests/x.test.yaml": head + "tests:\n  - name: t\n    inputs: {text: {text: a}}\n    expect: {outputs: {text: " + out + "}}\n"})
+		if _, err := pipetest.Load(filepath.Join(root, "shout/tests/x.test.yaml")); errs.CodeOf(err) != errs.Manifest {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

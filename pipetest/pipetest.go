@@ -3,7 +3,8 @@
 // `openflange.test.yaml` next to a manifest. A test feeds inline values, text
 // or files into a pipe's inputs, runs it with parameter overrides and grants,
 // and compares each output (ordered or as a multiset, with an optional
-// numeric tolerance, item count and JSON Schema assertion) and the terminal
+// numeric tolerance, item count and JSON Schema assertion; length bounds and a
+// pattern for text outputs) and the terminal
 // status / error code.
 package pipetest
 
@@ -16,9 +17,11 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/errs"
@@ -84,7 +87,17 @@ type Output struct {
 	Count     *int
 	Schema    any
 	Disabled  bool // run with this optional output disconnected
+	// Structural assertions on a `text` output (test/v0.1 section 5): bounds
+	// on the length of the whole output in Unicode code points, and a
+	// regular expression that must match somewhere in it.
+	MinLength *int
+	MaxLength *int
+	Pattern   string
+	pattern   *regexp.Regexp
 }
+
+// textual reports whether a structural text assertion is present.
+func (o *Output) textual() bool { return o.MinLength != nil || o.MaxLength != nil || o.Pattern != "" }
 
 // Load parses a test file. Errors are located errs.List (code E_MANIFEST).
 func Load(path string) (*File, error) {
@@ -210,7 +223,7 @@ func Load(path string) (*File, error) {
 		for name, ov := range d.Map(em["outputs"], op) {
 			pp := safeyaml.Join(op, name)
 			om := d.Map(ov, pp)
-			d.Known(om, pp, false, "values", "file", "text", "ordered", "tolerance", "count", "schema", "disabled")
+			d.Known(om, pp, false, "values", "file", "text", "ordered", "tolerance", "count", "schema", "disabled", "minLength", "maxLength", "pattern")
 			o := &Output{File: d.Str(om, pp, "file"), Ordered: d.Bool(om, pp, "ordered", true), Disabled: d.Bool(om, pp, "disabled", false), Schema: om["schema"]}
 			if v, ok := om["values"]; ok {
 				l, isList := v.([]any)
@@ -244,10 +257,35 @@ func Load(path string) (*File, error) {
 					o.Count = &ni
 				}
 			}
+			for key, dst := range map[string]**int{"minLength": &o.MinLength, "maxLength": &o.MaxLength} {
+				if lv, ok := om[key]; ok && lv != nil {
+					n, isInt := lv.(int64)
+					if !isInt || n < 0 || n > math.MaxInt32 {
+						d.Errf(errs.Manifest, safeyaml.Join(pp, key), "%s must be a non-negative integer (a length in Unicode code points)", key)
+					} else {
+						ni := int(n)
+						*dst = &ni
+					}
+				}
+			}
+			if o.MinLength != nil && o.MaxLength != nil && *o.MinLength > *o.MaxLength {
+				d.Errf(errs.Manifest, pp, "minLength %d is larger than maxLength %d", *o.MinLength, *o.MaxLength)
+			}
+			if pv, ok := om["pattern"]; ok && pv != nil {
+				ps, isStr := pv.(string)
+				if !isStr {
+					d.Errf(errs.Manifest, safeyaml.Join(pp, "pattern"), "pattern must be a string (a regular expression)")
+				} else if re, err := regexp.Compile(ps); err != nil {
+					d.Errs = append(d.Errs, d.Doc.Errf(errs.Manifest, safeyaml.Join(pp, "pattern"), "pattern is not a valid regular expression: %s", strings.TrimPrefix(err.Error(), "error parsing regexp: ")).
+						WithHint("use the portable subset of regular expressions: no look-around and no back-references"))
+				} else {
+					o.Pattern, o.pattern = ps, re
+				}
+			}
 			if o.HasValues && o.File != "" {
 				d.Errf(errs.Manifest, pp, "`values` and `file` are mutually exclusive")
 			}
-			if o.Disabled && (o.HasValues || o.File != "" || o.Text != nil || o.Count != nil || o.Schema != nil) {
+			if o.Disabled && (o.HasValues || o.File != "" || o.Text != nil || o.Count != nil || o.Schema != nil || o.textual()) {
 				d.Errf(errs.Manifest, pp, "`disabled: true` cannot be combined with other assertions: a disconnected output produces nothing to compare")
 			}
 			c.Expect.Outputs[name] = o
@@ -725,6 +763,35 @@ func checkOutput(exp *Output, actual []stream.Item, p *pipeline.ExternalPort, di
 	}
 	if exp.HasValues {
 		fails = append(fails, compareValues(exp.Values, actual, exp)...)
+	}
+	if exp.textual() {
+		fails = append(fails, checkText(exp, actual, p)...)
+	}
+	return fails
+}
+
+// checkText applies minLength, maxLength and pattern to the whole text of a
+// `text` output: the concatenation of its chunks.
+func checkText(exp *Output, actual []stream.Item, p *pipeline.ExternalPort) []Failure {
+	if p.Kind != stream.Text {
+		return []Failure{{Message: fmt.Sprintf("`minLength`, `maxLength` and `pattern` are assertions for text outputs; %q is a %s port", p.Name, p.Kind)}}
+	}
+	var buf bytes.Buffer
+	for _, it := range actual {
+		buf.Write(it.Bytes())
+	}
+	text := buf.String()
+	n := utf8.RuneCountInString(text)
+	shown := "  actual: " + fmt.Sprintf("%q", clipN(text, 400))
+	var fails []Failure
+	if exp.MinLength != nil && n < *exp.MinLength {
+		fails = append(fails, Failure{Message: fmt.Sprintf("the text has %d code points; minLength is %d", n, *exp.MinLength), Diff: shown})
+	}
+	if exp.MaxLength != nil && n > *exp.MaxLength {
+		fails = append(fails, Failure{Message: fmt.Sprintf("the text has %d code points; maxLength is %d", n, *exp.MaxLength), Diff: shown})
+	}
+	if re := exp.pattern; re != nil && !re.MatchString(text) {
+		fails = append(fails, Failure{Message: fmt.Sprintf("the text does not match the pattern %s", exp.Pattern), Diff: shown})
 	}
 	return fails
 }

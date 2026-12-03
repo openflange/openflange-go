@@ -28,6 +28,7 @@ implementation:
   type: script
   language: python
   path: label.py
+  usage: true
 permissions:
   subprocess: true
 ---
@@ -43,8 +44,9 @@ a language model and its answers say nothing about real model quality.
   requested JSON gives `label: uncertain`, `reason: "unusable model reply"` —
   the record is kept, the failure is visible.
 - Not declared `deterministic`: a real provider would not be.
-- **Usage** (request and token counts) is written to stderr as one
-  `usage {...}` line at the end — the CLI protocol has no dedicated usage
-  channel for executables. Prompts, replies and records are never logged.
+- **Usage** (request and token counts) is reported once at the end to the
+  runner's usage endpoint (`usage: true` in the manifest) and appears under
+  `usage` in the run report; without the endpoint it is one `usage {...}`
+  line on stderr. Prompts, replies and records are never logged.
 
 Permissions: `subprocess` (it starts `python3`). No network, no secrets.

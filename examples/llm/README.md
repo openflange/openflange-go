@@ -147,10 +147,14 @@ Both have exactly the contract of `llm-summarise`; only the permissions differ.
 - Tests of model-backed pipes assert **structure** (`schema`, `count`), not
   exact text. Exact values appear only where a test says "because the mock is
   deterministic".
-- **Usage** (request and token counts) is reported as one `usage {...}` line
-  on stderr, which the runner shows as a diagnostic. The CLI protocol has no
-  dedicated usage channel for executables, so the run report's `usage` stays
-  empty for them.
+- **Usage** (request and token counts) goes to the runner's **usage
+  endpoint** (experimental): the four mock pipes declare
+  `implementation.usage: true`, find `usage.url` in the configuration
+  document and `POST` their counters to it once, so they appear under the
+  node's `usage` in the run report (`openflange run … --report -`). When the
+  endpoint is not offered — the script is run by hand — they fall back to
+  one `usage {...}` line on stderr. The two real-provider variants still use
+  the stderr line only.
 - Prompts, replies, record contents and keys are never written to logs.
 
 ## Test

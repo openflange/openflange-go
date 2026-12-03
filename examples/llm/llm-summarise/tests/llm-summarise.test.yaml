@@ -13,6 +13,23 @@ tests:
       outputs:
         summary: {file: expected.txt}
 
+  # What a test of a REAL model can assert: structure, not wording. The
+  # summary is some text of a sensible length that states how many items it
+  # covers (minLength, maxLength count code points; pattern is unanchored).
+  - name: the summary has the expected shape (structural text assertions)
+    grants: {subprocess: true}
+    inputs:
+      feedback:
+        values:
+          - {id: 2, text: "The delivery was late and the box arrived broken."}
+          - {id: 7, text: "My order was late."}
+    expect:
+      outputs:
+        summary:
+          minLength: 20
+          maxLength: 2000
+          pattern: '^2 feedback item\(s\)\.'
+
   - name: no records still gives a summary
     grants: {subprocess: true}
     inputs:

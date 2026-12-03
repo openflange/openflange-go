@@ -91,6 +91,21 @@ type Config struct {
 	Outputs    map[string]PortConfig `json:"outputs"`
 	Token      string                `json:"token,omitempty"`
 	Batch      *BatchConfig          `json:"batch,omitempty"` // batch mode (batchio.go)
+	Usage      *UsageConfig          `json:"usage,omitempty"` // usage reporting (cli/v0.1 5.3)
+}
+
+// UsageConfig is the `usage` member of the config document: the endpoint to
+// which the executable may POST usage counters with the bearer token.
+type UsageConfig struct {
+	URL string `json:"url"`
+}
+
+// UsageSession is an optional interface of an ExtraSession that also
+// receives usage counters (cli/v0.1 section 5.3). UsageURL returns the
+// loopback URL to announce as `usage.url`, or "" when it offers none.
+// Counters go to the node's report through adapter.IO.ReportUsage.
+type UsageSession interface {
+	UsageURL() string
 }
 
 // ExtraPorts is the extension point for ports that are not bound to
@@ -400,8 +415,12 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 	}
 	defer os.RemoveAll(dir)
 
+	// The endpoint session carries the additional ports and the usage
+	// endpoint. A pipe with only stdin/stdout gets one (a loopback listener)
+	// only if its manifest asks for usage reporting: plain pipes pay nothing.
 	var session ExtraSession
-	if len(p.extraIn) > 0 || len(p.extraOut) > 0 {
+	multi := len(p.extraIn) > 0 || len(p.extraOut) > 0
+	if multi || (m.Implementation.Usage && a.Extra != nil) {
 		if a.Extra == nil {
 			return errs.New(errs.Unsupported, "multi-port executables are not supported by this runner")
 		}
@@ -457,6 +476,11 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 	}
 	if session != nil {
 		cfg.Token = session.Token()
+		if us, ok := session.(UsageSession); ok {
+			if u := us.UsageURL(); u != "" {
+				cfg.Usage = &UsageConfig{URL: u}
+			}
+		}
 	} else {
 		cfg.Token = newToken()
 	}
