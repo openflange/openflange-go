@@ -68,7 +68,9 @@ tested code.
 | `runner` | execute a `Plan`: bounded buffers, broadcast, cancellation, run report, preview taps, `Func` |
 | `stream` | lossless JSON items, batches, bounded pipes, NDJSON / CSV / text codecs |
 | `adapter` | adapter interface, registry, builtin pipes |
-| `adapter/starlark`, `adapter/exec`, `adapter/composite` | in-process Starlark; subprocesses (CLI protocol); nested pipelines |
+| `adapter/starlark`, `adapter/exec`, `adapter/composite` | in-process Starlark; subprocesses (CLI protocol, multi-port endpoints); nested pipelines |
+| `adapter/httppipe` | HTTP Pipe Protocol client: remote pipes as nodes |
+| `httpserver` | HTTP Pipe Protocol server (`openflange serve`), an `http.Handler` |
 | `std` | the 28 standard pipes with their embedded manifests |
 | `resolve`, `registry` | references, `openflange.lock.yaml`, registry index |
 | `pipetest` | portable tests (`*.test.yaml`) |
