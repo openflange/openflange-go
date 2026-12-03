@@ -148,3 +148,33 @@ func TestBatchTighten(t *testing.T) {
 		t.Errorf("override: %+v %v", o, err)
 	}
 }
+
+func TestParseBatchFlag(t *testing.T) {
+	ip := func(p *int) int {
+		if p == nil {
+			return -1
+		}
+		return *p
+	}
+	for in, want := range map[string][3]any{
+		"100":            {".", 100, -1},
+		"100,50":         {".", 100, 50},
+		".=1":            {".", 1, -1},
+		".=8,0":          {".", 8, 0},
+		"tidy=1000":      {"tidy", 1000, -1},
+		"outer/tidy=5,7": {"outer/tidy", 5, 7},
+		",250":           {".", -1, 250},
+		"tidy=,0":        {"tidy", -1, 0},
+		" 16 , 2 ":       {".", 16, 2},
+	} {
+		node, o, err := ParseBatchFlag(in)
+		if err != nil || node != want[0] || ip(o.MaxItems) != want[1] || ip(o.MaxWaitMs) != want[2] {
+			t.Errorf("%q → %q %+v %v", in, node, o, err)
+		}
+	}
+	for _, in := range []string{"", "abc", "0", "-1", "1,x", "=5", "tidy=", ",", "1000001", "5,3600001", "1.5"} {
+		if _, _, err := ParseBatchFlag(in); err == nil || !strings.Contains(err.Error(), "--batch expects") {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}

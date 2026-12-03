@@ -28,12 +28,14 @@ on stdout (plan only with --plan). Exit status: 0 valid, 2 invalid.`,
 	flags: append(append([]flagDef{
 		{name: "plan", help: "print the execution plan: nodes, adapters, edges, media types, conversions"},
 		{name: "param", arg: "k=v", repeat: true, help: "set a parameter of the target"},
+		batchFlag,
 	}, grantFlags...), resolveFlags...),
 	examples: []string{
 		"openflange validate ./examples/email/normalize-and-mask-email",
 		"openflange validate ./examples/email/normalize-and-mask-email-branching --plan",
 		"openflange validate ./pipeline.yaml --plan --json | jq .edges",
 		"openflange validate ./pipeline.yaml --grant subprocess --grant network=api.example.com:443",
+		"openflange validate ./examples/batch-python --plan --batch 50",
 	},
 	run: runValidate,
 }
@@ -60,6 +62,10 @@ func runValidate(a *app, p *parsed) int {
 		return a.fail("validate", err)
 	}
 	params, err := parseParams(p)
+	if err != nil {
+		return a.fail("validate", err)
+	}
+	batchSelf, batchNodes, err := parseBatch(p)
 	if err != nil {
 		return a.fail("validate", err)
 	}
@@ -130,7 +136,7 @@ func runValidate(a *app, p *parsed) int {
 	kind, _, _ := pipeline.Detect(target)
 	isPipe := kind != pipeline.TargetPipeline
 	copts := openflange.CompileOptions{Params: params, CoerceParams: true, Grants: grants, Trusted: trusted, ValidateOnly: true,
-		AssumeTargetGrants: isPipe && !trusted}
+		AssumeTargetGrants: isPipe && !trusted, Batch: batchSelf, NodeBatch: batchNodes}
 	plan, err := a.engine().Compile(ctx, target, copts)
 	// A pipe is valid even when its required parameters have no value yet.
 	var notes []string

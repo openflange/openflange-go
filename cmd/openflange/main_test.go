@@ -691,3 +691,67 @@ func TestClosedStdoutEndsRun(t *testing.T) {
 		t.Errorf("no error expected: %s", se.String())
 	}
 }
+
+// --batch tightens batch settings from the command line: for the target pipe
+// (`N`, `.=N`), for a node of a pipeline (`node=N`); it shows in the plan and
+// in the run report's batch statistics; loosening is E_PARAM (exit 2).
+func TestBatchFlag(t *testing.T) {
+	const pipe = "./examples/batch-starlark"
+	in := strings.Repeat("\"alice@example.com\"\n", 10)
+	rep := filepath.Join(t.TempDir(), "report.json")
+	r := cli(t, in, "run", pipe, "--batch", "3", "--report", rep, "--verbose")
+	if r.code != 0 || strings.Count(r.stdout, "\n") != 10 {
+		t.Fatalf("code=%d stdout=%q stderr=%q", r.code, r.stdout, r.stderr)
+	}
+	mustContain(t, "verbose summary", r.stderr, "batch: 4 batches, avg 2.5 items (max 3); 3 full, 0 wait, 1 eof")
+	var report struct {
+		Nodes map[string]struct {
+			Batch struct{ Batches, MaxBatchItems, MaxFlushes, EOFFlushes int }
+		}
+	}
+	data, _ := os.ReadFile(rep)
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if b := report.Nodes["mask-email-batch"].Batch; b.Batches != 4 || b.MaxBatchItems != 3 || b.MaxFlushes != 3 || b.EOFFlushes != 1 {
+		t.Errorf("report: %s", data)
+	}
+	// the plan shows the effective settings
+	v := cli(t, "", "validate", pipe, "--plan", "--batch", ".=7,0")
+	if v.code != 0 {
+		t.Fatalf("validate: %d %s", v.code, v.stderr)
+	}
+	mustContain(t, "plan", v.stdout, "batch   up to 7 items, no waiting")
+	vj := cli(t, "", "validate", pipe, "--plan", "--json", "--batch", "mask-email-batch=7")
+	mustContain(t, "plan JSON", vj.stdout, `"maxItems": 7`)
+	// loosening, unknown node, malformed value
+	l := cli(t, in, "run", pipe, "--batch", "1000")
+	if l.code != 2 || l.stdout != "" {
+		t.Errorf("loosening: code=%d stdout=%q", l.code, l.stdout)
+	}
+	mustContain(t, "loosening", l.stderr, "E_PARAM", "batch.maxItems 1000 is larger than the 256", "a node may only tighten batch settings: mask-email-batch declares maxItems 256")
+	u := cli(t, in, "run", pipe, "--batch", "nope=3")
+	if u.code != 2 {
+		t.Errorf("unknown node: code=%d", u.code)
+	}
+	mustContain(t, "unknown node", u.stderr, "E_PARAM", `no node "nope"`, "mask-email-batch")
+	m := cli(t, in, "run", pipe, "--batch", "many")
+	if m.code != 2 {
+		t.Errorf("malformed: code=%d", m.code)
+	}
+	mustContain(t, "malformed", m.stderr, "--batch expects [<node>=]<maxItems>[,<maxWaitMs>]")
+	// a pipeline target takes node settings; `.` is refused with a pointer
+	p := cli(t, "\"Alice@Example.COM\"\n", "run", "./examples/email/normalize-and-mask-email", "--batch", "5")
+	if p.code != 2 {
+		t.Errorf("pipeline target: code=%d", p.code)
+	}
+	mustContain(t, "pipeline target", p.stderr, "E_PARAM", "does not declare batch mode", "--batch <node>=<maxItems>")
+	// test --batch: batch-mode pipes run tighter, the others unchanged
+	tr := cli(t, "", "test", pipe, "./examples/email/pipes/lowercase", "--batch", "2")
+	if tr.code != 0 {
+		t.Errorf("test --batch: code=%d\n%s%s", tr.code, tr.stdout, tr.stderr)
+	}
+	if bad := cli(t, "", "test", pipe, "--batch", "x=2"); bad.code != 2 {
+		t.Errorf("test --batch x=2: code=%d", bad.code)
+	}
+}

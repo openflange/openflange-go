@@ -328,6 +328,12 @@ type Options struct {
 	// AllowTrusted permits tests that ask for `trusted: true`; without it
 	// such a test fails without running.
 	AllowTrusted bool
+	// Batch tightens the batch settings of every pipe under test that
+	// declares batch mode (`openflange test --batch`): the same expectations
+	// are then asserted under smaller batches. A test that pins its own
+	// `batch` keeps it. Pipes that do not declare batch mode are run
+	// unchanged.
+	Batch *manifest.BatchOverride
 	// OnResult, when set, is called after each test.
 	OnResult func(Result)
 }
@@ -438,7 +444,10 @@ func runCase(ctx context.Context, f *File, c *Case, o Options) Result {
 	}
 
 	copts := pipeline.Options{Registry: o.Registry, Resolver: o.Resolver, EvalExpr: o.EvalExpr, Params: c.Parameters, BaseDir: dir,
-		Grants: c.Grants.Rebase(dir), Trusted: c.Trusted, Batch: c.Batch}
+		Grants: c.Grants.Rebase(dir), Trusted: c.Trusted, Batch: c.Batch, BatchIfDeclared: c.Batch == nil}
+	if c.Batch == nil {
+		copts.Batch = o.Batch
+	}
 	for name, in := range c.Inputs {
 		if in.Disconnected {
 			copts.DisconnectedInputs = append(copts.DisconnectedInputs, name)

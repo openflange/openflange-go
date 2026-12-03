@@ -11,6 +11,7 @@ import (
 
 	openflange "github.com/openflange/openflange-go"
 	"github.com/openflange/openflange-go/errs"
+	"github.com/openflange/openflange-go/manifest"
 	"github.com/openflange/openflange-go/pipetest"
 )
 
@@ -22,15 +23,22 @@ tests/*.test.yaml beside its OPENFLANGE.md — or every *.test.yaml under a
 directory (default: the current directory). Each test is one independent run;
 a failing assertion prints the expected and the actual values.
 
+--batch 16 runs the pipes under test that declare batch mode with at most 16
+items per batch: a quick check that a pipe's output does not depend on how
+its input is cut. Tests that pin their own "batch" and pipes that are not in
+batch mode are unaffected.
+
 --json prints {"passed", "failed", "files", "results": [...]} on stdout.
 Exit status: 0 all passed, 1 at least one failed, 2 a test file is invalid.`,
 	flags: append([]flagDef{
 		{name: "timeout", arg: "duration", def: "60s", help: "time limit for one test"},
 		{name: "allow-trusted", help: "permit tests that ask for trusted mode (NOT sandbox-enforced)"},
+		{name: "batch", arg: "maxItems[,maxWaitMs]", help: "run every pipe under test that declares batch mode with these tighter batch settings (a test that pins its own `batch` keeps it)"},
 	}, resolveFlags...),
 	examples: []string{
 		"openflange test ./examples/email/pipes/mask-email",
 		"openflange test ./examples",
+		"openflange test ./examples/batch-python --batch 3",
 		"openflange test ./pipes/lowercase --json | jq '.results[] | select(.passed | not)'",
 	},
 	run: runTest,
@@ -50,6 +58,17 @@ func runTest(a *app, p *parsed) int {
 		}
 		timeout = d
 	}
+	var batch *manifest.BatchOverride
+	if v := p.str("batch"); v != "" {
+		node, o, err := manifest.ParseBatchFlag(v)
+		if err != nil {
+			return u.usageError("test", "%s", err.Error())
+		}
+		if node != "." {
+			return u.usageError("test", "--batch %s: `openflange test` takes settings for the pipes under test only: --batch <maxItems>[,<maxWaitMs>]", v)
+		}
+		batch = o
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	total := &pipetest.Summary{Results: []pipetest.Result{}}
@@ -64,7 +83,7 @@ func runTest(a *app, p *parsed) int {
 			return a.fail("test", err)
 		}
 		eng := a.engine()
-		opts := pipetest.Options{Registry: eng.Registry, Resolver: eng.Resolver, EvalExpr: openflange.EvalExpr, Timeout: timeout, AllowTrusted: p.bools["allow-trusted"]}
+		opts := pipetest.Options{Registry: eng.Registry, Resolver: eng.Resolver, EvalExpr: openflange.EvalExpr, Timeout: timeout, AllowTrusted: p.bools["allow-trusted"], Batch: batch}
 		if !u.jsonOut {
 			opts.OnResult = func(r pipetest.Result) {
 				if r.File != lastFile {

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -80,6 +81,16 @@ type Options struct {
 	// the pipe declares, and are E_PARAM for a target that does not declare
 	// batch mode (every composite pipe and pipeline file included).
 	Batch *manifest.BatchOverride
+	// BatchIfDeclared makes Batch apply only when the target pipe declares
+	// batch mode, instead of being an error for a target that does not
+	// (`openflange test --batch`, which runs many targets).
+	BatchIfDeclared bool
+	// NodeBatch holds batch settings addressed to nodes by path ("tidy",
+	// "outer/tidy"), as given with `openflange run --batch <node>=…`. They are
+	// applied after the node's own `batch` and may only tighten the node's
+	// settings; naming a node that does not exist or whose pipe does not
+	// declare batch mode is E_PARAM.
+	NodeBatch map[string]*manifest.BatchOverride
 }
 
 type compiler struct {
@@ -133,9 +144,9 @@ func Compile(ctx context.Context, target string, o Options) (*Plan, error) {
 		params := c.topParams(f.Parameters, f.ParameterOrder, func(name string) *errs.Error {
 			return errs.New(errs.Param, "").At(path, 0, 0)
 		})
-		if c.o.Batch != nil {
+		if c.o.Batch != nil && !c.o.BatchIfDeclared {
 			c.add(errs.New(errs.Param, "batch settings were given for %s, but a pipeline file does not declare batch mode", filepath.Base(path)).At(path, 0, 0).
-				WithHint("set `batch` on the nodes of the pipeline whose pipes declare batch mode"))
+				WithHint("set `batch` on the nodes of the pipeline whose pipes declare batch mode, or address a node: `--batch <node>=<maxItems>`"))
 		}
 		c.stack = append(c.stack, f.Path)
 		plan := c.file(f, nil, params, c.run, true, "", 0)
@@ -194,6 +205,36 @@ func newCompiler(ctx context.Context, o *Options) (*compiler, error) {
 }
 
 func (c *compiler) finish(plan *Plan) (*Plan, error) {
+	if plan != nil && len(c.o.NodeBatch) > 0 {
+		// every `--batch <node>=…` must name a node of the plan
+		var all, batched []string
+		plan.Walk(func(path string, n *Node) {
+			all = append(all, path)
+			if n.Batch != nil {
+				batched = append(batched, path)
+			}
+		})
+		names := make([]string, 0, len(c.o.NodeBatch))
+		for name := range c.o.NodeBatch {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if slices.Contains(all, name) {
+				continue
+			}
+			e := errs.New(errs.Param, "--batch %s: the target has no node %q", name, name)
+			switch near := errs.Nearest(name, all); {
+			case near != "":
+				e = e.WithHint("did you mean %q?", near)
+			case len(batched) > 0:
+				e = e.WithHint("nodes in batch mode: %s", strings.Join(batched, ", "))
+			default:
+				e = e.WithHint("no node of the target is in batch mode")
+			}
+			c.add(e)
+		}
+	}
 	if plan != nil {
 		// std 5.7: at most one std:stdin and one std:stdout node per run
 		seen := map[string]string{}
@@ -376,9 +417,9 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 	}
 	var plan *Plan
 	if m.Implementation.Type == manifest.ImplPipeline {
-		if c.o.Batch != nil {
+		if c.o.Batch != nil && !c.o.BatchIfDeclared {
 			c.add(errs.New(errs.Param, "batch settings were given for %s, but a composite pipe does not declare batch mode", m.ID).At(m.Path, 0, 0).
-				WithHint("only a pipe that declares `batch` in its manifest receives slices"))
+				WithHint("only a pipe that declares `batch` in its manifest receives slices; address a node of the composite: `--batch <node>=<maxItems>`"))
 		}
 		c.checkRequires(m, m.Path, "requires")
 		need := RequiredPermissions(m)
@@ -395,6 +436,9 @@ func (c *compiler) single(m *manifest.Manifest, target, location string) *Plan {
 		id := nodeIDFor(m)
 		def := &NodeDef{ID: id, Pipe: target, Inputs: map[string][]Source{}, Outputs: map[string]OutputControl{},
 			Parameters: map[string]Binding{}, manifest: m, Batch: c.o.Batch}
+		if c.o.BatchIfDeclared && m.Batch == nil {
+			def.Batch = nil
+		}
 		f := &File{Path: m.Path, Dir: c.o.BaseDir, Spec: Spec, doc: &safeyaml.Doc{File: m.Path}}
 		for _, name := range m.InputOrder {
 			if ext.inputs[name].enabled {
@@ -1049,8 +1093,26 @@ func (c *compiler) file(f *File, ext *external, params map[string]any, ceiling m
 				c.add(errf(errs.Unsupported, safeyaml.Join(st.path, "pipe"), "node %q: pipe %s declares batch mode, which this runner does not support for implementation type %s", n.ID, m.ID, what).
 					WithHint("the adapter for this implementation does not support batch mode (see `openflange version --capabilities`)").WithNode(fullID))
 			}
+			if ob := c.o.NodeBatch[fullID]; ob != nil {
+				// command-line settings come last and tighten what the node runs with
+				holder := m.ID + " declares"
+				if st.def.Batch != nil {
+					holder = fmt.Sprintf("node %q sets", n.ID)
+				}
+				cli, cerrs := eff.TightenFrom(ob, holder)
+				for _, e := range cerrs {
+					le := errs.New(e.Code, "--batch %s: %s", fullID, e.Message).WithNode(fullID)
+					le.Hint = e.Hint
+					c.add(le)
+				}
+				eff = cli
+			}
 			n.Batch = &eff
 			spec.Batch = &eff
+		}
+		if m.Batch == nil && c.o.NodeBatch[fullID] != nil {
+			c.add(errs.New(errs.Param, "--batch %s: pipe %s does not declare batch mode", fullID, m.ID).WithNode(fullID).
+				WithHint("only a pipe that declares `batch` in its manifest receives slices; `openflange validate --plan` shows which nodes are in batch mode"))
 		}
 		n.Spec = spec
 		before := len(c.errs)

@@ -83,6 +83,10 @@ type CompileOptions struct {
 	// Batch holds consumer-side batch settings for a pipe target (the
 	// equivalent of a node's `batch` in a pipeline file): tighten only.
 	Batch *manifest.BatchOverride
+	// NodeBatch holds batch settings addressed to nodes by path (the
+	// command line's `--batch <node>=…`): applied after the node's own
+	// `batch`, tighten only.
+	NodeBatch map[string]*manifest.BatchOverride
 	// Env and Secrets override the environment / secret providers.
 	Env     func(string) (string, bool)
 	Secrets func(string) (string, bool)
@@ -91,7 +95,7 @@ type CompileOptions struct {
 func (e *Engine) options(o CompileOptions) pipeline.Options {
 	return pipeline.Options{Registry: e.Registry, Resolver: e.Resolver, Params: o.Params, Grants: o.Grants, Trusted: o.Trusted,
 		DisabledOutputs: o.DisabledOutputs, DisconnectedInputs: o.DisconnectedInputs, ValidateOnly: o.ValidateOnly, AssumeTargetGrants: o.AssumeTargetGrants, CoerceParams: o.CoerceParams, BaseDir: o.BaseDir,
-		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr, Batch: o.Batch}
+		Env: o.Env, Secrets: o.Secrets, EvalExpr: EvalExpr, Batch: o.Batch, NodeBatch: o.NodeBatch}
 }
 
 // EvalExpr evaluates a `$expr` parameter binding: a Starlark expression over

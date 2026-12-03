@@ -11,6 +11,7 @@ import (
 
 	openflange "github.com/openflange/openflange-go"
 	"github.com/openflange/openflange-go/errs"
+	"github.com/openflange/openflange-go/manifest"
 	"github.com/openflange/openflange-go/pipeline"
 	"github.com/openflange/openflange-go/pipetest"
 )
@@ -618,4 +619,41 @@ func TestBatchPinning(t *testing.T) {
 `, extra, nil)
 	wantPass(t, res, "declared", "pinned to two", "pinned to one")
 	wantFail(t, res, "loosened", "E_PARAM")
+}
+
+// Options.Batch (`openflange test --batch`) tightens every batch-mode pipe
+// under test, leaves other pipes alone and combines with a test's own pin.
+func TestInvokerBatch(t *testing.T) {
+	extra := map[string]string{
+		"pipes/sizes/OPENFLANGE.md": "---\nspec: openflange.org/pipe/v0.1\nid: sizes\nversion: 0.1.0\nbatch: {maxItems: 4}\ninputs: {in: {kind: values}}\noutputs: {out: {kind: values}}\n" +
+			"implementation: {type: script, language: starlark, path: s.star}\n---\n# Sizes\n\nImplements the [OpenFlange](https://openflange.org/) specification.\n",
+		"pipes/sizes/s.star": "def process_batch(items, params):\n    return [len(items)]\n",
+	}
+	two := 2
+	withBatch := func(o *pipetest.Options) { o.Batch = &manifest.BatchOverride{MaxItems: &two} }
+	res := runTests(t, "pipes/sizes", `
+  - name: invoker
+    inputs: {in: {values: [1, 2, 3, 4, 5]}}
+    expect: {outputs: {out: {values: [2, 2, 1]}}}
+  - name: test pins less
+    batch: {maxItems: 1}
+    inputs: {in: {values: [1, 2]}}
+    expect: {outputs: {out: {values: [1, 1]}}}
+  - name: test pins more
+    batch: {maxItems: 3}
+    inputs: {in: {values: [1, 2, 3]}}
+    expect: {outputs: {out: {values: [3]}}}
+  - name: test loosens
+    batch: {maxItems: 5}
+    inputs: {in: {values: [1]}}
+    expect: {status: failed, error: {code: E_PARAM}}
+`, extra, withBatch)
+	wantPass(t, res, "invoker", "test pins less", "test pins more", "test loosens")
+	// a pipe that is not in batch mode is run unchanged
+	res = runTests(t, "router", `
+  - name: plain
+    inputs: {item: {values: ["A"]}}
+    expect: {outputs: {out: {values: ["A"]}}}
+`, nil, withBatch)
+	wantPass(t, res, "plain")
 }

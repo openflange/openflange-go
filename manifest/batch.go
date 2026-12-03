@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -130,6 +131,13 @@ type BatchOverride struct {
 // only tighten: a larger maxItems or maxWaitMs is E_PARAM (the error has no
 // location; Path names the offending key).
 func (b Batch) Tighten(o *BatchOverride, pipeID string) (Batch, errs.List) {
+	return b.TightenFrom(o, pipeID+" declares")
+}
+
+// TightenFrom is Tighten with the holder of the current settings spelled
+// out: holder completes "…larger than the 100 that <holder>", for example
+// `mask-email declares` or `node "mask" sets`.
+func (b Batch) TightenFrom(o *BatchOverride, holder string) (Batch, errs.List) {
 	eff := b
 	if o == nil {
 		return eff, nil
@@ -137,21 +145,66 @@ func (b Batch) Tighten(o *BatchOverride, pipeID string) (Batch, errs.List) {
 	var l errs.List
 	if o.MaxItems != nil {
 		if *o.MaxItems > b.MaxItems {
-			l = append(l, errs.New(errs.Param, "batch.maxItems %d is larger than the %d that %s declares", *o.MaxItems, b.MaxItems, pipeID).
-				WithPath("maxItems").WithHint("a node may only tighten batch settings: %s declares maxItems %d", pipeID, b.MaxItems))
+			l = append(l, errs.New(errs.Param, "batch.maxItems %d is larger than the %d that %s", *o.MaxItems, b.MaxItems, holder).
+				WithPath("maxItems").WithHint("a node may only tighten batch settings: %s maxItems %d", holder, b.MaxItems))
 		} else {
 			eff.MaxItems = *o.MaxItems
 		}
 	}
 	if o.MaxWaitMs != nil {
 		if *o.MaxWaitMs > b.MaxWaitMs {
-			l = append(l, errs.New(errs.Param, "batch.maxWaitMs %d is larger than the %d that %s declares", *o.MaxWaitMs, b.MaxWaitMs, pipeID).
-				WithPath("maxWaitMs").WithHint("a node may only tighten batch settings: %s declares maxWaitMs %d", pipeID, b.MaxWaitMs))
+			l = append(l, errs.New(errs.Param, "batch.maxWaitMs %d is larger than the %d that %s", *o.MaxWaitMs, b.MaxWaitMs, holder).
+				WithPath("maxWaitMs").WithHint("a node may only tighten batch settings: %s maxWaitMs %d", holder, b.MaxWaitMs))
 		} else {
 			eff.MaxWaitMs = *o.MaxWaitMs
 		}
 	}
 	return eff, l
+}
+
+// ParseBatchFlag parses the value of the command-line option
+// `--batch [<node>=]<maxItems>[,<maxWaitMs>]` (cli/v0.1 section 9.1). node is
+// "." (also when the `<node>=` part is omitted) for the target pipe itself,
+// otherwise the path of a node as the plan shows it. Either number may be
+// left out (`,50` tightens maxWaitMs only) but not both.
+func ParseBatchFlag(v string) (node string, o *BatchOverride, err error) {
+	bad := func(why string) (string, *BatchOverride, error) {
+		return "", nil, fmt.Errorf("--batch expects [<node>=]<maxItems>[,<maxWaitMs>], for example `--batch 100`, `--batch .=100,50` or `--batch tidy=1000`; got %q (%s)", v, why)
+	}
+	node, val := ".", v
+	if i := strings.LastIndexByte(v, '='); i >= 0 {
+		node, val = v[:i], v[i+1:]
+		if node == "" {
+			return bad("the node name is empty; write `.` for the target pipe")
+		}
+	}
+	items, wait, hasWait := strings.Cut(val, ",")
+	o = &BatchOverride{}
+	num := func(s, key string, min, max int) (*int, string) {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return nil, key + " must be an integer"
+		}
+		if n < min || n > max {
+			return nil, fmt.Sprintf("%s must be between %d and %d", key, min, max)
+		}
+		return &n, ""
+	}
+	var why string
+	if strings.TrimSpace(items) != "" {
+		if o.MaxItems, why = num(items, "maxItems", 1, MaxBatchItems); why != "" {
+			return bad(why)
+		}
+	}
+	if hasWait {
+		if o.MaxWaitMs, why = num(wait, "maxWaitMs", 0, MaxBatchWaitMs); why != "" {
+			return bad(why)
+		}
+	}
+	if o.MaxItems == nil && o.MaxWaitMs == nil {
+		return bad("give maxItems, maxWaitMs or both")
+	}
+	return node, o, nil
 }
 
 func batchInt(d *safeyaml.Decoder, m map[string]any, path, key string, min, max int) (int, bool) {

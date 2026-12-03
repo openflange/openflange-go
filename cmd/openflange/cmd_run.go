@@ -28,6 +28,38 @@ var grantFlags = []flagDef{
 	{name: "trusted", help: "explicit trusted mode: grant everything every node declares (NOT sandbox-enforced)"},
 }
 
+// batchFlag tightens batch settings from the command line (cli/v0.1 9.1).
+var batchFlag = flagDef{name: "batch", arg: "[node=]maxItems[,maxWaitMs]", repeat: true,
+	help: "tighten the batch settings of a batch-mode pipe: `--batch 100` or `--batch .=100,50` for the target pipe, `--batch tidy=1000` for a node of a pipeline; values may only be lower than the declared ones (E_PARAM otherwise)"}
+
+// parseBatch reads the --batch flags: settings for the target pipe itself
+// (`.` or no node) and settings addressed to nodes.
+func parseBatch(p *parsed) (*manifest.BatchOverride, map[string]*manifest.BatchOverride, error) {
+	var self *manifest.BatchOverride
+	nodes := map[string]*manifest.BatchOverride{}
+	for _, v := range p.vals["batch"] {
+		node, o, err := manifest.ParseBatchFlag(v)
+		if err != nil {
+			return nil, nil, &usageErr{err.Error()}
+		}
+		if node == "." {
+			if self != nil {
+				return nil, nil, &usageErr{"--batch for the target pipe was given more than once"}
+			}
+			self = o
+			continue
+		}
+		if nodes[node] != nil {
+			return nil, nil, &usageErr{fmt.Sprintf("--batch %s was given more than once", node)}
+		}
+		nodes[node] = o
+	}
+	if len(nodes) == 0 {
+		nodes = nil
+	}
+	return self, nodes, nil
+}
+
 var resolveFlags = []flagDef{
 	{name: "locked", help: "require every reference in openflange.lock.yaml with matching integrity; no network"},
 	{name: "offline", help: "never use the network to resolve references"},
@@ -48,18 +80,27 @@ a target with exactly one output writes it to stdout unless --output binds it
 unbound optional ports are disconnected. Streams are NDJSON unless the port
 declares another media type.
 
+--batch tightens the batch settings of pipes in batch mode for this run:
+"--batch 100" (or ".=100") for the target pipe itself, "--batch tidy=100,50"
+for the node "tidy" of a pipeline (maxItems 100, maxWaitMs 50; ",50" changes
+maxWaitMs only). A value above the declared one is E_PARAM. With --verbose the
+summary shows how each batch-mode node's input was cut.
+
 Exit status: 0 completed, 1 failed or cancelled, 2 invalid (nothing ran).`,
 	flags: append(append([]flagDef{
 		{name: "input", arg: "name=path|-", repeat: true, help: "bind an input to a file or stdin"},
 		{name: "output", arg: "name=path|-", repeat: true, help: "bind an output to a file or stdout"},
 		{name: "param", arg: "k=v", repeat: true, help: "set a parameter (strings verbatim, other types as JSON)"},
 		{name: "report", arg: "path|-", help: "write the JSON run report to a file, or to stderr with -"},
+		batchFlag,
 	}, grantFlags...), resolveFlags...),
 	examples: []string{
 		`printf '"Alice@Example.COM"\n' | openflange run ./examples/email/normalize-and-mask-email`,
 		`openflange run ./examples/email/normalize-and-mask-email-branching --input email=in.ndjson --output masked=- --output normalized=norm.ndjson`,
 		`openflange run std:filter --param expr='item["age"] >= 18' < people.ndjson`,
 		`openflange run ./pipes/summary --grant subprocess --report report.json < data.ndjson`,
+		`openflange run ./examples/batch-python --grant subprocess --batch 50 < records.ndjson`,
+		`openflange run ./pipeline.yaml --batch tidy=1000,200 --verbose < records.ndjson`,
 	},
 	run: runRun,
 }
@@ -162,6 +203,10 @@ func runRun(a *app, p *parsed) int {
 	if err != nil {
 		return a.fail("run", err)
 	}
+	batchSelf, batchNodes, err := parseBatch(p)
+	if err != nil {
+		return a.fail("run", err)
+	}
 	trusted := p.bools["trusted"]
 	if trusted {
 		a.trustedNotice()
@@ -181,7 +226,7 @@ func runRun(a *app, p *parsed) int {
 		}
 	}
 	eng := a.engine()
-	copts := openflange.CompileOptions{Params: params, CoerceParams: true, Grants: grants, Trusted: trusted}
+	copts := openflange.CompileOptions{Params: params, CoerceParams: true, Grants: grants, Trusted: trusted, Batch: batchSelf, NodeBatch: batchNodes}
 	plan, err := eng.Compile(ctx, target, copts)
 	if err != nil {
 		return a.fail("run", err)

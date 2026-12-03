@@ -124,3 +124,43 @@ func TestTargetBatchOverride(t *testing.T) {
 		t.Fatalf("%+v %v", plan, l)
 	}
 }
+
+// Settings addressed to nodes from the command line (`run --batch node=…`)
+// are applied after the node's own `batch` and may only tighten.
+func TestCommandLineNodeBatch(t *testing.T) {
+	p := func(i int) *int { return &i }
+	nb := func(node string, o manifest.BatchOverride) openflange.CompileOptions {
+		return openflange.CompileOptions{NodeBatch: map[string]*manifest.BatchOverride{node: &o}}
+	}
+	root := batchProject(t, node("    batch: {maxItems: 16}\n"))
+	plan, l := compile(t, root, "pipeline.yaml", nb("mask", manifest.BatchOverride{MaxItems: p(4), MaxWaitMs: p(10)}))
+	if len(l) != 0 || *plan.Nodes[0].Batch != (manifest.Batch{MaxItems: 4, MaxWaitMs: 10}) {
+		t.Fatalf("%+v %v", plan, l)
+	}
+	// above what the node sets, although below what the pipe declares
+	_, l = compile(t, root, "pipeline.yaml", nb("mask", manifest.BatchOverride{MaxItems: p(50)}))
+	if e := find(l, errs.Param); e == nil || !strings.Contains(e.Message, `--batch mask: batch.maxItems 50 is larger than the 16 that node "mask" sets`) ||
+		!strings.Contains(e.Hint, "a node may only tighten batch settings") {
+		t.Errorf("loosening the node's setting: %v", l)
+	}
+	// above what the pipe declares: the existing hint
+	_, l = compile(t, batchProject(t, node("")), "pipeline.yaml", nb("mask", manifest.BatchOverride{MaxWaitMs: p(5000)}))
+	if e := find(l, errs.Param); e == nil || e.Hint != "a node may only tighten batch settings: mask-email declares maxWaitMs 1000" {
+		t.Errorf("loosening the declaration: %v", l)
+	}
+	// unknown node, and a node that is not in batch mode
+	_, l = compile(t, root, "pipeline.yaml", nb("maks", manifest.BatchOverride{MaxItems: p(1)}))
+	if e := find(l, errs.Param); e == nil || !strings.Contains(e.Message, `no node "maks"`) || !strings.Contains(e.Hint, `"mask"`) {
+		t.Errorf("unknown node: %v", l)
+	}
+	plain := batchProject(t, "nodes:\n  n:\n    pipe: ./pipes/num\n    inputs: {in: inputs.in}\noutputs:\n  out: n.outputs.out\n")
+	_, l = compile(t, plain, "pipeline.yaml", nb("n", manifest.BatchOverride{MaxItems: p(1)}))
+	if e := find(l, errs.Param); e == nil || !strings.Contains(e.Message, "does not declare batch mode") {
+		t.Errorf("node without batch mode: %v", l)
+	}
+	// a pipe target answers to its own node id as well as to `.`
+	plan, l = compile(t, root, "pipes/mask", nb("mask-email", manifest.BatchOverride{MaxItems: p(2)}))
+	if len(l) != 0 || plan.Nodes[0].Batch.MaxItems != 2 {
+		t.Errorf("pipe target by node id: %+v %v", plan, l)
+	}
+}
