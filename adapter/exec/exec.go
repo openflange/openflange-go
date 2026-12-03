@@ -52,6 +52,9 @@ const DefaultGrace = 5 * time.Second
 
 // Adapter runs nodes as subprocesses.
 type Adapter struct {
+	// MaxBatchFileBytes bounds the output of one batch with file delivery
+	// (default DefaultMaxBatchFileBytes); more is E_RESOURCE.
+	MaxBatchFileBytes int64
 	// Grace is the SIGTERM → SIGKILL delay (default DefaultGrace).
 	Grace time.Duration
 	// Extra provides the transport for ports beyond stdin/stdout. Nil means
@@ -87,6 +90,7 @@ type Config struct {
 	Inputs     map[string]PortConfig `json:"inputs"`
 	Outputs    map[string]PortConfig `json:"outputs"`
 	Token      string                `json:"token,omitempty"`
+	Batch      *BatchConfig          `json:"batch,omitempty"` // batch mode (batchio.go)
 }
 
 // ExtraPorts is the extension point for ports that are not bound to
@@ -145,7 +149,7 @@ func (a *Adapter) lookPath(file string) (string, error) {
 // Capabilities implements adapter.Adapter: the interpreters are probed on
 // PATH so that `openflange version --capabilities` is truthful.
 func (a *Adapter) Capabilities() []adapter.Capability {
-	caps := []adapter.Capability{{Adapter: "exec", Type: manifest.ImplExecutable, Location: adapter.Subprocess, Available: true,
+	caps := []adapter.Capability{{Adapter: "exec", Type: manifest.ImplExecutable, Location: adapter.Subprocess, Available: true, Batch: true,
 		Detail: "CLI protocol: stdin/stdout" + map[bool]string{true: " + additional ports over authenticated loopback HTTP", false: " (single input, single output; additional ports not available)"}[a.Extra != nil]}}
 	langs := make([]string, 0, len(manifest.ScriptInterpreters))
 	for l := range manifest.ScriptInterpreters {
@@ -154,7 +158,7 @@ func (a *Adapter) Capabilities() []adapter.Capability {
 	sort.Strings(langs)
 	for _, l := range langs {
 		argv := manifest.ScriptInterpreters[l]
-		c := adapter.Capability{Adapter: "exec", Type: manifest.ImplScript, Language: l, Location: adapter.Subprocess}
+		c := adapter.Capability{Adapter: "exec", Type: manifest.ImplScript, Language: l, Location: adapter.Subprocess, Batch: true}
 		if p, err := a.lookPath(argv[0]); err == nil {
 			c.Available, c.Detail = true, p
 		} else {
@@ -166,11 +170,12 @@ func (a *Adapter) Capabilities() []adapter.Capability {
 }
 
 type prepared struct {
-	argv     []string
-	stdin    string // input port bound to stdin ("" = none)
-	stdout   string // output port bound to stdout ("" = none)
-	extraIn  []string
-	extraOut []string
+	argv                  []string
+	perBatch, perBatchOut bool   // batch mode: one process per batch; its output goes to {batch.output}
+	stdin                 string // input port bound to stdin ("" = none)
+	stdout                string // output port bound to stdout ("" = none)
+	extraIn               []string
+	extraOut              []string
 }
 
 // Check resolves the command, verifies that the program or interpreter
@@ -260,6 +265,9 @@ func (a *Adapter) Check(ctx context.Context, n *adapter.Node) error {
 			"pipe %q uses ports beyond stdin/stdout (%s); the multi-port CLI endpoint transport is not available in this runner yet",
 			m.ID, strings.Join(append(append([]string{}, p.extraIn...), p.extraOut...), ", ")).
 			WithHint("only one input (stdin) and one output (stdout) can be connected; leave optional extra ports unconnected")
+	}
+	if err := batchCheck(n, p, im.Command); err != nil {
+		return err
 	}
 	n.Prepared = p
 	return nil
@@ -409,6 +417,18 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 		cfg.Parameters = map[string]any{}
 	}
 	cfg.Pipe.ID, cfg.Pipe.Version = m.ID, m.Version
+	var files *batchFiles // batch mode with file delivery (batchio.go)
+	if b := n.Batch; b != nil {
+		cfg.Batch = &BatchConfig{MaxItems: b.MaxItems, MaxWaitMs: b.MaxWaitMs, Delivery: manifest.DeliveryLines}
+		if b.File() {
+			if files, err = newBatchFiles(dir, a.MaxBatchFileBytes); err != nil {
+				return err
+			}
+			defer files.close()
+			cfg.Batch.Delivery, cfg.Batch.Dir = manifest.DeliveryFile, files.dir
+			nio.Logf("debug", "batch files are kept in %s", files.dir)
+		}
+	}
 	for name, info := range n.Inputs {
 		pc := PortConfig{Enabled: info.Enabled}
 		if info.Enabled {
@@ -453,7 +473,19 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 		return eerr
 	}
 
-	cmd := osexec.Command(p.argv[0], p.argv[1:]...)
+	if p.perBatch { // one process per batch (batchio.go)
+		return a.runPerBatch(ctx, n, nio, p, env, files, grace)
+	}
+	var bt *batchTransport // batch mode: request/answer framing (batchio.go)
+	if n.Batch != nil {
+		bt = newBatchTransport(n, p, nio, files)
+	}
+
+	argv := p.argv
+	if files != nil {
+		argv = manifest.ExpandBatchCommand(argv, "", "") // `{{` is a literal brace with file delivery
+	}
+	cmd := osexec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
 	if m.Dir != "" {
 		cmd.Dir = m.Dir
@@ -540,6 +572,13 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 			defer stdin.Close()
 			enc := stream.NewEncoder(orDefault(n.Inputs[p.stdin].MediaType, m.Inputs[p.stdin].Media()[0]), stdin)
 			in := nio.In(p.stdin)
+			if bt != nil {
+				if ferr := bt.feed(procCtx, nio.BatchIn(n), stdin); ferr != nil && procCtx.Err() == nil {
+					inErr = ferr
+					procDone()
+				}
+				return
+			}
 			for {
 				b, rerr := in.Read(procCtx)
 				if rerr != nil {
@@ -558,7 +597,16 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 
 	// stdout → output stream (on this goroutine)
 	var outErr error
-	if useStdout {
+	if bt != nil {
+		var out stream.Writer
+		if useStdout {
+			out = nio.Out(p.stdout)
+		}
+		if rerr := bt.drain(procCtx, stdout, out); rerr != nil && procCtx.Err() == nil {
+			outErr = rerr
+			procDone()
+		}
+	} else if useStdout {
 		dec := stream.NewDecoder(orDefault(n.Outputs[p.stdout].MediaType, m.Outputs[p.stdout].Media()[0]), stdout)
 		out := nio.Out(p.stdout)
 		for {
@@ -598,6 +646,11 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 			procErr = e
 		} else {
 			procErr = errs.New(errs.Runtime, "waiting for %s failed", filepath.Base(p.argv[0]))
+		}
+	}
+	if procErr == nil && outErr == nil && inErr == nil {
+		if bt != nil {
+			outErr = bt.unanswered()
 		}
 	}
 	if session != nil {

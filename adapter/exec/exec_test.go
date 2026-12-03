@@ -26,7 +26,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if mode := os.Getenv("HELPER_MODE"); mode != "" {
+	if mode := os.Getenv("HELPER_MODE"); strings.HasPrefix(mode, "batch-") {
+		os.Exit(batchHelper(mode)) // ... and as a batch-mode executable (batch_test.go)
+	} else if mode != "" {
 		os.Exit(helperMain(mode)) // this test binary doubles as the multi-port executable
 	}
 	goleak.VerifyTestMain(m)

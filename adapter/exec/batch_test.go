@@ -1,0 +1,448 @@
+package exec_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openflange/openflange-go/adapter/exec"
+	"github.com/openflange/openflange-go/errs"
+	"github.com/openflange/openflange-go/manifest"
+	"github.com/openflange/openflange-go/runner"
+	"github.com/openflange/openflange-go/stream"
+)
+
+// batchHelper is the Go helper process: a batch-mode executable in the array
+// framing that doubles every number, one output line per input line.
+func batchHelper(mode string) int {
+	in := bufio.NewReaderSize(os.Stdin, 1<<20)
+	out := bufio.NewWriter(os.Stdout)
+	for {
+		line, err := in.ReadBytes('\n')
+		if len(line) > 0 {
+			var xs []int
+			if jerr := json.Unmarshal(line, &xs); jerr != nil {
+				fmt.Fprintln(os.Stderr, "helper: not an array line:", jerr)
+				return 3
+			}
+			for i := range xs {
+				xs[i] *= 2
+			}
+			b, _ := json.Marshal(xs)
+			out.Write(append(b, '\n'))
+			out.Flush()
+		}
+		if err != nil {
+			return 0
+		}
+	}
+}
+
+func batchFront(id, batch, command, extra string) string {
+	return fmt.Sprintf("id: %s\nbatch: %s\ninputs:\n  in: {}\noutputs:\n  out: {}\nimplementation: {type: executable, command: %s}\npermissions: {subprocess: true}\n%s", id, batch, command, extra)
+}
+
+func numbers(n int) []stream.Item {
+	out := make([]stream.Item, n)
+	for i := range out {
+		out[i] = stream.MustMarshal(i)
+	}
+	return out
+}
+
+// privateTmp points TMPDIR at an empty directory and returns a check that
+// nothing is left in it.
+func privateTmp(t *testing.T) (dir string, empty func()) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", dir)
+	return dir, func() {
+		t.Helper()
+		left, _ := os.ReadDir(dir)
+		var names []string
+		for _, e := range left {
+			names = append(names, e.Name())
+		}
+		if len(names) > 0 {
+			t.Errorf("left in the temporary directory: %v", names)
+		}
+	}
+}
+
+const pyLines = `#!/usr/bin/env python3
+import json, os, sys
+cfg = json.load(open(os.environ["OPENFLANGE_CONFIG"]))
+for line in sys.stdin:
+    items = json.loads(line)
+    print(json.dumps([{"v": x, "n": len(items), "max": cfg["batch"]["maxItems"], "delivery": cfg["batch"]["delivery"]} for x in items]), flush=True)
+`
+
+// Array framing with python3: slices arrive as array lines, output arrays are
+// flattened one level, counters count items, the config says batch mode.
+func TestBatchLinesPython(t *testing.T) {
+	needPython(t)
+	dir := pipeDir(t, batchFront("sizes", "{maxItems: 4, maxWaitMs: 60000}", `["./p.py"]`, "cardinality: one-to-one\n"), map[string]string{"p.py": pyLines})
+	res := run(t, exec.New(), dir, trusted, stream.FromItems(numbers(10)...))
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if len(res.out) != 10 {
+		t.Fatalf("%d outputs: %v", len(res.out), res.out)
+	}
+	var sizes []int
+	for i, s := range res.out {
+		var o struct {
+			V, N, Max int
+			Delivery  string
+		}
+		if err := json.Unmarshal([]byte(s), &o); err != nil || o.V != i || o.Max != 4 || o.Delivery != "lines" {
+			t.Fatalf("item %d: %s", i, s)
+		}
+		sizes = append(sizes, o.N)
+	}
+	if fmt.Sprint(sizes) != "[4 4 4 4 4 4 4 4 2 2]" {
+		t.Errorf("slice sizes seen by the program: %v", sizes)
+	}
+	n := res.rep.Nodes["sizes"]
+	if n.Ports.Inputs["in"].Records != 10 || n.Ports.Outputs["out"].Records != 10 {
+		t.Errorf("counters count items: %+v", n.Ports)
+	}
+}
+
+// The same framing with POSIX sh (identity: every array line is echoed) and
+// with a Go helper process.
+func TestBatchLinesShAndGoHelper(t *testing.T) {
+	dir := pipeDir(t, batchFront("ident", "{maxItems: 7}", `["./id.sh"]`, ""), map[string]string{
+		"id.sh": "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n"})
+	res := run(t, exec.New(), dir, trusted, stream.FromItems(numbers(1000)...))
+	if res.err != nil || len(res.out) != 1000 || res.out[0] != "0" || res.out[999] != "999" {
+		t.Fatalf("sh: %d items, %v", len(res.out), res.err)
+	}
+	for i, s := range res.out {
+		if s != strconv.Itoa(i) {
+			t.Fatalf("sh: item %d is %s", i, s)
+		}
+	}
+	self, _ := os.Executable()
+	dir = pipeDir(t, batchFront("double", "{maxItems: 100, maxWaitMs: 5}", fmt.Sprintf("[%q]", self), "cardinality: one-to-one\n")+"", map[string]string{})
+	// the helper mode travels in the manifest's env
+	m := filepath.Join(dir, "OPENFLANGE.md")
+	raw, _ := os.ReadFile(m)
+	os.WriteFile(m, []byte(strings.Replace(string(raw), "command: [", "env: {HELPER_MODE: batch-double}, command: [", 1)), 0o644)
+	res = run(t, exec.New(), dir, trusted, stream.FromItems(numbers(5000)...))
+	if res.err != nil || len(res.out) != 5000 {
+		t.Fatalf("go helper: %d items, %v", len(res.out), res.err)
+	}
+	for i, s := range res.out {
+		if s != strconv.Itoa(2*i) {
+			t.Fatalf("go helper: item %d is %s", i, s)
+		}
+	}
+}
+
+func pyPipe(t *testing.T, batch, extra, body string) string {
+	t.Helper()
+	needPython(t)
+	return pipeDir(t, batchFront("p", batch, `["./p.py"]`, extra), map[string]string{"p.py": "#!/usr/bin/env python3\nimport json, os, sys, time\n" + body})
+}
+
+// Exactly one level is flattened: an item that is itself an array travels
+// inside the batch array; `[]` is a batch without output items.
+func TestBatchLinesFlattenOneLevel(t *testing.T) {
+	dir := pyPipe(t, "{maxItems: 2}", "", `
+for line in sys.stdin:
+    items = json.loads(line)
+    if items == [3]:
+        print("[]", flush=True)
+    else:
+        print(json.dumps([items, [items]]), flush=True)
+`)
+	res := run(t, exec.New(), dir, trusted, stream.FromItems(stream.MustMarshal(1), stream.MustMarshal([]int{9, 8}), stream.MustMarshal(3)))
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if got := strings.Join(res.out, " "); got != "[1,[9,8]] [[1,[9,8]]]" && got != "[1, [9, 8]] [[1, [9, 8]]]" {
+		t.Errorf("out = %s", got)
+	}
+}
+
+func TestBatchLinesProtocolErrors(t *testing.T) {
+	loop := "for line in sys.stdin:\n    items = json.loads(line)\n"
+	cases := []struct {
+		name, extra, body string
+		code              errs.Code
+		msg               string
+	}{
+		{"not an array", "", loop + "    print(json.dumps({'n': len(items)}), flush=True)\n", errs.Format, "is not a JSON array"},
+		{"bare items", "", loop + "    for x in items: print(json.dumps(x), flush=True)\n", errs.Format, "is not a JSON array"},
+		{"extra line", "", loop + "    print('[]', flush=True)\n    print('[]', flush=True)\n", errs.Runtime, "answers no batch"},
+		{"missing answer", "", "sys.stdin.readline()\n", errs.Runtime, "exited without answering batch 1"},
+		{"one-to-one short", "cardinality: one-to-one\n", loop + "    print(json.dumps(items[:-1]), flush=True)\n", errs.Runtime, "cardinality one-to-one: batch 1 has 2 output items for 3 input items"},
+		{"one-to-one long", "cardinality: one-to-one\n", loop + "    print(json.dumps(items + [0]), flush=True)\n", errs.Runtime, "cardinality one-to-one"},
+		{"exit status wins", "", "sys.stdin.readline()\nsys.stderr.write('kaputt\\n')\nsys.exit(4)\n", errs.Runtime, "exited with status 4: kaputt"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := pyPipe(t, "{maxItems: 3}", c.extra, c.body)
+			res := run(t, exec.New(), dir, trusted, stream.FromItems(numbers(7)...))
+			if errs.CodeOf(res.err) != c.code || !strings.Contains(res.err.Error(), c.msg) {
+				t.Fatalf("want %s %q, got %v", c.code, c.msg, res.err)
+			}
+		})
+	}
+}
+
+// A sink (no outputs) in batch mode acknowledges every batch with `[]`.
+func TestBatchLinesSink(t *testing.T) {
+	needPython(t)
+	dir := pipeDir(t, "id: sink\nbatch: {maxItems: 3}\ninputs:\n  in: {}\nimplementation: {type: executable, command: [\"./p.py\"]}\npermissions: {subprocess: true}\n",
+		map[string]string{"p.py": "#!/usr/bin/env python3\nimport json, sys\nf = open('got.txt', 'w')\nfor line in sys.stdin:\n    f.write(str(len(json.loads(line))) + ' ')\n    f.flush()\n    print('[]', flush=True)\n"})
+	target := filepath.Join(dir, "got.txt")
+	plan, err := compile(t, exec.New(), dir, trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Run(context.Background(), plan, runner.Options{Inputs: map[string]stream.Reader{"in": stream.FromItems(numbers(8)...)}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "3 3 2 " {
+		t.Errorf("batches seen by the sink: %q", got)
+	}
+}
+
+// Two slots: while the program works on a batch the runner keeps
+// accumulating the next one, so under load batches grow toward maxItems
+// although maxWaitMs is 0.
+func TestBatchLinesAdaptiveUnderLoad(t *testing.T) {
+	dir := pyPipe(t, "{maxItems: 50}", "", `
+for line in sys.stdin:
+    items = json.loads(line)
+    time.sleep(0.03)
+    print(json.dumps([len(items)]), flush=True)
+`)
+	j := 0
+	slow := stream.ReaderFunc(func(ctx context.Context) (stream.Batch, error) {
+		if j >= 300 {
+			return stream.Batch{}, io.EOF
+		}
+		j++
+		time.Sleep(time.Millisecond)
+		return stream.BatchOf(stream.MustMarshal(j)), nil
+	})
+	res := run(t, exec.New(), dir, trusted, slow)
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	total, largest := 0, 0
+	for _, s := range res.out {
+		n, _ := strconv.Atoi(s)
+		total += n
+		largest = max(largest, n)
+		if n < 1 || n > 50 {
+			t.Fatalf("batch of %d", n)
+		}
+	}
+	if total != 300 {
+		t.Fatalf("%d items in %v", total, res.out)
+	}
+	if first, _ := strconv.Atoi(res.out[0]); first > 5 {
+		t.Errorf("maxWaitMs 0 delayed the first batch: it has %d items", first)
+	}
+	if largest < 10 {
+		t.Errorf("batches did not grow while the program was busy: %v", res.out)
+	}
+}
+
+const pyFile = `
+cfg = json.load(open(os.environ["OPENFLANGE_CONFIG"]))
+assert cfg["batch"]["delivery"] == "file"
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = [json.loads(l) for l in open(req["input"])]
+    assert len(rows) == req["items"]
+    assert os.path.dirname(req["input"]) == cfg["batch"]["dir"]
+    with open(req["output"], "w") as f:
+        for r in rows:
+            f.write(json.dumps({"v": r, "n": len(rows), "files": len(os.listdir(cfg["batch"]["dir"]))}) + "\n")
+    print(json.dumps({"ok": True, "usage": {"batches": 1}}), flush=True)
+`
+
+// File delivery, long-running process: one request line per batch, the
+// output file is read back, at most three files exist, nothing is left.
+func TestBatchFileLongRunning(t *testing.T) {
+	tmp, empty := privateTmp(t)
+	dir := pyPipe(t, "{maxItems: 4, delivery: file}", "cardinality: one-to-one\n", pyFile)
+	res := run(t, exec.New(), dir, trusted, stream.FromItems(numbers(10)...))
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if len(res.out) != 10 {
+		t.Fatalf("%d outputs", len(res.out))
+	}
+	for i, s := range res.out {
+		var o struct{ V, N, Files int }
+		json.Unmarshal([]byte(s), &o)
+		if o.V != i || o.N < 1 || o.N > 4 || o.Files > 3 {
+			t.Fatalf("item %d: %s", i, s)
+		}
+	}
+	empty()
+	rep, _ := json.Marshal(res.rep)
+	if strings.Contains(string(rep), tmp) {
+		t.Errorf("the run report mentions the batch directory")
+	}
+	if n := res.rep.Nodes["p"]; n.Ports.Inputs["in"].Records != 10 || n.Ports.Outputs["out"].Records != 10 {
+		t.Errorf("counters: %+v", n.Ports)
+	}
+}
+
+func TestBatchFileLongRunningErrors(t *testing.T) {
+	read := "for line in sys.stdin:\n    req = json.loads(line)\n    rows = open(req['input']).read()\n"
+	cases := []struct {
+		name, extra, body string
+		code              errs.Code
+		msg               string
+	}{
+		{"no output file", "", read + "    print('{\"ok\": true}', flush=True)\n", errs.Runtime, "did not write its output file"},
+		{"not an acknowledgement", "", read + "    open(req['output'], 'w').write(rows)\n    print('[]', flush=True)\n", errs.Protocol, "is not a batch acknowledgement"},
+		{"reported failure", "", read + "    print(json.dumps({'ok': False, 'error': 'quota exceeded'}), flush=True)\n", errs.Runtime, "batch 1 failed: quota exceeded"},
+		{"blank line in output", "", read + "    open(req['output'], 'w').write('1\\n\\n2\\n')\n    print('{\"ok\": true}', flush=True)\n", errs.Format, "blank lines"},
+		{"not json", "", read + "    open(req['output'], 'w').write('nope\\n')\n    print('{\"ok\": true}', flush=True)\n", errs.Format, "batch 1 output file"},
+		{"one-to-one mismatch", "cardinality: one-to-one\n", read + "    open(req['output'], 'w').write('1\\n')\n    print('{\"ok\": true}', flush=True)\n", errs.Runtime, "cardinality one-to-one: batch 1 has 1 output items for 3 input items"},
+		{"too large", "", read + "    open(req['output'], 'w').write('1234567890\\n' * 20)\n    print('{\"ok\": true}', flush=True)\n", errs.Resource, "more than 64 bytes"},
+		{"exit", "", "sys.stdin.readline()\nsys.exit(7)\n", errs.Runtime, "exited with status 7"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			dir := pyPipe(t, "{maxItems: 3, delivery: file}", c.extra, c.body)
+			res := run(t, &exec.Adapter{MaxBatchFileBytes: 64}, dir, trusted, stream.FromItems(numbers(7)...))
+			if errs.CodeOf(res.err) != c.code || !strings.Contains(res.err.Error(), c.msg) {
+				t.Fatalf("want %s %q, got %v", c.code, c.msg, res.err)
+			}
+			if strings.Contains(res.err.Error(), os.Getenv("TMPDIR")) {
+				t.Errorf("the error mentions a batch path: %v", res.err)
+			}
+			empty() // failure removes the directory too
+		})
+	}
+}
+
+// File delivery, one process per batch, with POSIX sh: {batch.input} and
+// {batch.output} are substituted inside argv elements, without a shell of
+// the runner's own.
+func TestBatchFilePerBatchInvocation(t *testing.T) {
+	_, empty := privateTmp(t)
+	// output through {batch.output}
+	dir := pipeDir(t, batchFront("up", "{maxItems: 3, delivery: file}", `["sh", "-c", "tr a-z A-Z < {batch.input} > {batch.output}"]`, "cardinality: one-to-one\n"), map[string]string{})
+	in := []stream.Item{stream.String("a"), stream.String("b"), stream.String("c"), stream.String("d")}
+	res := run(t, exec.New(), dir, trusted, stream.FromItems(in...))
+	if res.err != nil || strings.Join(res.out, ",") != `"A","B","C","D"` {
+		t.Fatalf("out %v, err %v", res.out, res.err)
+	}
+	// output on stdout; `{{` is a literal brace
+	dir = pipeDir(t, batchFront("awk", "{maxItems: 2, delivery: file}", `["awk", "{{ print $0 * 2 }", "{batch.input}"]`, ""), map[string]string{})
+	res = run(t, exec.New(), dir, trusted, stream.FromItems(numbers(5)...))
+	if res.err != nil || strings.Join(res.out, ",") != "0,2,4,6,8" {
+		t.Fatalf("awk: out %v, err %v", res.out, res.err)
+	}
+	if n := res.rep.Nodes["awk"]; n.Ports.Inputs["in"].Records != 5 || n.Ports.Outputs["out"].Records != 5 {
+		t.Errorf("counters: %+v", n.Ports)
+	}
+	empty()
+}
+
+func TestBatchFilePerBatchErrors(t *testing.T) {
+	cases := []struct {
+		name, extra, cmd string
+		code             errs.Code
+		msg              string
+	}{
+		{"stdout with batch.output", "", `["sh", "-c", "cp {batch.input} {batch.output}; echo done"]`, errs.Protocol, "wrote to standard output"},
+		{"non-zero exit", "", `["sh", "-c", "echo broken >&2; cat {batch.input}; exit 3"]`, errs.Runtime, "exited with status 3 (batch 1): broken"},
+		{"no output file", "", `["sh", "-c", ": {batch.input} {batch.output}"]`, errs.Runtime, "did not write its output file"},
+		{"one-to-one mismatch", "cardinality: one-to-one\n", `["sh", "-c", "head -n 1 {batch.input}"]`, errs.Runtime, "cardinality one-to-one: batch 1 has 1 output items for 3 input items"},
+		{"blank line", "", `["sh", "-c", "cat {batch.input}; echo"]`, errs.Format, "blank lines"},
+		{"too large", "", `["sh", "-c", "cat {batch.input} {batch.input} {batch.input} {batch.input} > {batch.output}; cat {batch.output} {batch.output} {batch.output} {batch.output} > {batch.output}.2; mv {batch.output}.2 {batch.output}"]`, errs.Resource, "more than 64 bytes"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			dir := pipeDir(t, batchFront("x", "{maxItems: 3, delivery: file}", c.cmd, c.extra), map[string]string{})
+			res := run(t, &exec.Adapter{MaxBatchFileBytes: 64}, dir, trusted, stream.FromItems(numbers(7)...))
+			if errs.CodeOf(res.err) != c.code || !strings.Contains(res.err.Error(), c.msg) {
+				t.Fatalf("want %s %q, got %v", c.code, c.msg, res.err)
+			}
+			empty()
+		})
+	}
+}
+
+// Cancellation in every delivery mode: the process is stopped and nothing is
+// left in the temporary directory.
+func TestBatchCancellationCleansUp(t *testing.T) {
+	needPython(t)
+	hang := "#!/usr/bin/env python3\nimport sys, time\nsys.stdin.readline()\ntime.sleep(600)\n"
+	cases := map[string]string{
+		"lines":          batchFront("x", "{maxItems: 3}", `["./p.py"]`, ""),
+		"file":           batchFront("x", "{maxItems: 3, delivery: file}", `["./p.py"]`, ""),
+		"file per batch": batchFront("x", "{maxItems: 3, delivery: file}", `["sh", "-c", "sleep 600 # {batch.input}"]`, ""),
+		"waiting":        batchFront("x", "{maxItems: 1000, maxWaitMs: 600000}", `["./p.py"]`, ""),
+	}
+	for name, fm := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			dir := pipeDir(t, fm, map[string]string{"p.py": hang})
+			plan, err := compile(t, &exec.Adapter{Grace: 200 * time.Millisecond}, dir, trusted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			src := stream.NewPipe(4)
+			src.Write(ctx, stream.NewBatch(numbers(7))) // the source stays open
+			done := make(chan error, 1)
+			go func() {
+				_, err := runner.Run(ctx, plan, runner.Options{Inputs: map[string]stream.Reader{"in": src}, DiscardUnbound: true})
+				done <- err
+			}()
+			time.Sleep(150 * time.Millisecond)
+			cancel()
+			select {
+			case err := <-done:
+				if errs.CodeOf(err) != errs.Cancelled {
+					t.Fatalf("err %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("cancellation did not end the run")
+			}
+			empty()
+		})
+	}
+}
+
+func TestBatchCheckAndCapabilities(t *testing.T) {
+	// a text output on stdout cannot carry array lines
+	dir := pipeDir(t, "id: x\nbatch: {maxItems: 3}\ninputs:\n  in: {}\noutputs:\n  out: {kind: text}\nimplementation: {type: executable, command: [\"cat\"]}\npermissions: {subprocess: true}\n", map[string]string{})
+	if _, err := compile(t, exec.New(), dir, trusted); errs.CodeOf(err) != errs.Manifest || !strings.Contains(err.Error(), "must be of kind records, values or windows") {
+		t.Errorf("text output: %v", err)
+	}
+	for _, c := range exec.New().Capabilities() {
+		if !c.Batch {
+			t.Errorf("capability %s/%s does not report batch", c.Type, c.Language)
+		}
+	}
+	if !exec.New().SupportsBatch(&manifest.Implementation{Type: manifest.ImplExecutable}) {
+		t.Error("SupportsBatch")
+	}
+}
