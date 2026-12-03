@@ -1,13 +1,16 @@
 package pipeline_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	openflange "github.com/openflange/openflange-go"
+	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/errs"
 	"github.com/openflange/openflange-go/manifest"
+	"github.com/openflange/openflange-go/pipeline"
 )
 
 const batchStarMD = `
@@ -162,5 +165,61 @@ func TestCommandLineNodeBatch(t *testing.T) {
 	plan, l = compile(t, root, "pipes/mask", nb("mask-email", manifest.BatchOverride{MaxItems: p(2)}))
 	if len(l) != 0 || plan.Nodes[0].Batch.MaxItems != 2 {
 		t.Errorf("pipe target by node id: %+v %v", plan, l)
+	}
+}
+
+// plainAdapter runs executables but knows nothing about batch mode;
+// refusingAdapter knows the interface and says no.
+type plainAdapter struct{ ran *bool }
+
+func (plainAdapter) Name() string { return "plain" }
+func (plainAdapter) Supports(im *manifest.Implementation) bool {
+	return im.Type == manifest.ImplExecutable
+}
+func (plainAdapter) Location(*manifest.Implementation) adapter.Location { return adapter.Subprocess }
+func (plainAdapter) Capabilities() []adapter.Capability                 { return nil }
+func (plainAdapter) Check(context.Context, *adapter.Node) error         { return nil }
+func (a plainAdapter) Run(context.Context, *adapter.Node, *adapter.IO) error {
+	*a.ran = true
+	return nil
+}
+
+type refusingAdapter struct{ plainAdapter }
+
+func (refusingAdapter) SupportsBatch(*manifest.Implementation) bool { return false }
+
+// A pipe that declares batch mode is refused with E_UNSUPPORTED before
+// anything runs when its adapter does not implement adapter.BatchAdapter, or
+// implements it and reports false: a batch pipe is never run unbatched.
+func TestBatchNeedsABatchAdapter(t *testing.T) {
+	root := batchProject(t, "nodes:\n  bulk:\n    pipe: ./pipes/bulk\n    inputs: {in: inputs.in}\n    grants: {subprocess: true}\noutputs:\n  out: bulk.outputs.out\n")
+	for name, mk := range map[string]func(ran *bool) adapter.Adapter{
+		"no BatchAdapter":        func(ran *bool) adapter.Adapter { return plainAdapter{ran} },
+		"SupportsBatch is false": func(ran *bool) adapter.Adapter { return refusingAdapter{plainAdapter{ran}} },
+	} {
+		for _, target := range []string{"pipeline.yaml", "pipes/bulk"} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				ran := false
+				eng := openflange.New()
+				eng.Registry.Register(mk(&ran)) // registered last: it takes the executable type over
+				eng.Resolver = &pipeline.BasicResolver{Registry: eng.Registry, Root: root}
+				plan, err := eng.Compile(context.Background(), root+"/"+target, openflange.CompileOptions{Trusted: true})
+				e := find(errs.Flatten(err, errs.Manifest), errs.Unsupported)
+				if plan != nil || e == nil {
+					t.Fatalf("plan %v, err %v", plan, err)
+				}
+				if !strings.Contains(e.Message, "pipe bulk declares batch mode, which this runner does not support for implementation type \"executable\"") ||
+					!strings.Contains(e.Hint, "openflange version --capabilities") || e.Node != "bulk" {
+					t.Errorf("message %q, hint %q, node %q", e.Message, e.Hint, e.Node)
+				}
+				if ran {
+					t.Error("the pipe was run")
+				}
+				// the same pipe without `batch` compiles under that adapter
+				if _, err := eng.Compile(context.Background(), root+"/pipes/shell", openflange.CompileOptions{Trusted: true}); err != nil {
+					t.Errorf("a pipe without batch mode: %v", err)
+				}
+			})
+		}
 	}
 }

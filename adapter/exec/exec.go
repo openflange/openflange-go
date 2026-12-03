@@ -411,7 +411,8 @@ func (a *Adapter) Run(ctx context.Context, n *adapter.Node, nio *adapter.IO) (er
 	// private directory for the config file (0700) — removed on return
 	dir, derr := os.MkdirTemp("", "openflange-node-")
 	if derr != nil {
-		return errs.New(errs.Runtime, "cannot create a temporary directory for the node configuration")
+		return errs.New(errs.Runtime, "cannot create a temporary directory for the node configuration in %q", os.TempDir()).
+			WithHint("set TMPDIR to an existing, writable directory")
 	}
 	defer os.RemoveAll(dir)
 

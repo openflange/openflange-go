@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -16,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/adapter/exec"
 	"github.com/openflange/openflange-go/errs"
 	"github.com/openflange/openflange-go/manifest"
+	"github.com/openflange/openflange-go/pipeline"
 	"github.com/openflange/openflange-go/runner"
 	"github.com/openflange/openflange-go/stream"
 )
@@ -590,6 +593,192 @@ if port["enabled"]:
 			}
 			if e, o := strings.Join(even.Strings(), ","), strings.Join(odd.Strings(), ","); e != "0,2,4,6,8" || o != "1,3,5,7,9" {
 				t.Errorf("even %s, odd %s", e, o)
+			}
+			empty()
+		})
+	}
+}
+
+// Batch files live under TMPDIR and their paths are substituted into command
+// arguments, so a temporary directory that is unusable or whose path would
+// need quoting is refused before anything runs, with E_UNSUPPORTED and a
+// message that says what to do. Delivery `lines` does not care.
+func TestBatchFileRefusesUnsuitableTmpdir(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(name string, mode os.FileMode) string {
+		p := filepath.Join(base, name)
+		if err := os.Mkdir(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(p, 0o700) })
+		return p
+	}
+	file := filepath.Join(base, "a-file")
+	os.WriteFile(file, nil, 0o600)
+	cases := []struct{ name, tmp, want string }{
+		{"space", mk("with space", 0o700), "spaces or special characters"},
+		{"single quote", mk("it's", 0o700), "spaces or special characters"},
+		{"double quote", mk(`say"hi"`, 0o700), "spaces or special characters"},
+		{"dollar", mk("$HOME", 0o700), "spaces or special characters"},
+		{"semicolon", mk("a;b", 0o700), "spaces or special characters"},
+		{"brace", mk("{batch.input}", 0o700), "spaces or special characters"},
+		{"non-ASCII", mk("zürich", 0o700), "spaces or special characters"},
+		{"newline", mk("two\nlines", 0o700), "spaces or special characters"},
+		{"missing", filepath.Join(base, "does-not-exist"), "does not exist or is not a directory"},
+		{"a file", file, "does not exist or is not a directory"},
+		{"relative", "relative/tmp", "not an absolute path"},
+	}
+	if os.Geteuid() != 0 { // root may write anywhere
+		cases = append(cases, struct{ name, tmp, want string }{"read-only", mk("read-only", 0o500), "is not writable"})
+	}
+	perBatch := pipeDir(t, batchFront("copy", "{maxItems: 3, delivery: file}", `["cp", "{batch.input}", "{batch.output}"]`, ""), map[string]string{})
+	longRunning := pipeDir(t, batchFront("x", "{maxItems: 3, delivery: file}", `["./p.sh"]`, ""), map[string]string{"p.sh": "#!/bin/sh\ncat >/dev/null\n"})
+	lines := pipeDir(t, batchFront("ident", "{maxItems: 3}", `["./id.sh"]`, ""), map[string]string{
+		"id.sh": "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n"})
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", c.tmp)
+			for kind, dir := range map[string]string{"per batch": perBatch, "long-running": longRunning} {
+				plan, err := compile(t, exec.New(), dir, trusted)
+				e := errs.As(err, errs.Runtime)
+				if plan != nil || errs.CodeOf(err) != errs.Unsupported {
+					t.Fatalf("%s: plan %v, err %v", kind, plan != nil, err)
+				}
+				if !strings.Contains(e.Message, "batch file delivery cannot use the temporary directory") || !strings.Contains(e.Message, c.want) ||
+					!strings.Contains(e.Hint, "set TMPDIR to an existing, writable directory") || !strings.Contains(e.Hint, "TMPDIR=/tmp") {
+					t.Errorf("%s: message %q, hint %q", kind, e.Message, e.Hint)
+				}
+			}
+			if left, _ := os.ReadDir(c.tmp); len(left) > 0 {
+				t.Errorf("something was left in the refused directory: %v", left)
+			}
+		})
+	}
+	// delivery lines has no paths to substitute: an odd TMPDIR is fine
+	t.Run("lines delivery with a space", func(t *testing.T) {
+		t.Setenv("TMPDIR", cases[0].tmp)
+		res := run(t, exec.New(), lines, trusted, stream.FromItems(numbers(7)...))
+		if res.err != nil || strings.Join(res.out, ",") != "0,1,2,3,4,5,6" {
+			t.Fatalf("out %v, err %v", res.out, res.err)
+		}
+	})
+	// and a missing TMPDIR fails any subprocess pipe at run time with a pointer to TMPDIR
+	t.Run("lines delivery without a temporary directory", func(t *testing.T) {
+		t.Setenv("TMPDIR", filepath.Join(base, "does-not-exist"))
+		res := run(t, exec.New(), lines, trusted, stream.FromItems(numbers(2)...))
+		e := errs.As(res.err, errs.Runtime)
+		if res.err == nil || e.Code != errs.Runtime || !strings.Contains(e.Message, "cannot create a temporary directory") || !strings.Contains(e.Hint, "TMPDIR") {
+			t.Fatalf("err %v (hint %q)", res.err, e.Hint)
+		}
+	})
+}
+
+// A `windows` input in batch mode: one window frame is one item, so a batch
+// is an array of whole frames (delivery lines) or a file with one frame per
+// line (delivery file). Frames are never split or merged by batching.
+func TestBatchWindowsInput(t *testing.T) {
+	needPython(t)
+	frame := func(i int, items string) stream.Item {
+		return stream.Raw([]byte(fmt.Sprintf(`{"window":{"index":%d,"partition":null,"start":%d,"end":%d,"final":true,"partial":false},"items":%s}`, i, i*2, i*2+2, items)))
+	}
+	frames := []stream.Item{frame(0, "[1,2]"), frame(1, "[3,4]"), frame(2, "[5,6]"), frame(3, "[7,8]"), frame(4, "[9]")}
+	body := `
+cfg = json.load(open(os.environ["OPENFLANGE_CONFIG"]))
+assert cfg["inputs"]["in"]["mediaType"].startswith("application/x-ndjson"), cfg["inputs"]
+def summarise(frames):
+    for f in frames:
+        assert set(f) == {"window", "items"}, f
+    return [{"index": f["window"]["index"], "sum": sum(f["items"]), "framesInBatch": len(frames)} for f in frames]
+for line in sys.stdin:
+    if cfg["batch"]["delivery"] == "file":
+        req = json.loads(line)
+        out = summarise([json.loads(l) for l in open(req["input"])])
+        open(req["output"], "w").write("".join(json.dumps(o) + "\n" for o in out))
+        print('{"ok": true}', flush=True)
+    else:
+        print(json.dumps(summarise(json.loads(line))), flush=True)
+`
+	for _, delivery := range []string{"lines", "file"} {
+		t.Run(delivery, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			dir := pipeDir(t, "id: p\nrequires: [windows]\nscope: window\ncardinality: one-to-one\nbatch: {maxItems: 2, maxWaitMs: 60000, delivery: "+delivery+"}\n"+
+				"inputs:\n  in: {kind: windows}\noutputs:\n  out: {}\nimplementation: {type: executable, command: [\"./p.py\"]}\npermissions: {subprocess: true}\n",
+				map[string]string{"p.py": "#!/usr/bin/env python3\nimport json, os, sys, time\n" + body})
+			reg := adapter.NewRegistry()
+			reg.Register(exec.New())
+			reg.SetFeature("windows", true)
+			reg.SetFeature(manifest.FeatureBatch, true)
+			plan, err := pipeline.Compile(context.Background(), dir, pipeline.Options{Registry: reg, Trusted: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := &stream.Collector{}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			rep, err := runner.Run(ctx, plan, runner.Options{Inputs: map[string]stream.Reader{"in": stream.FromItems(frames...)}, Outputs: map[string]stream.Writer{"out": out}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `{"index": 0, "sum": 3, "framesInBatch": 2},{"index": 1, "sum": 7, "framesInBatch": 2},{"index": 2, "sum": 11, "framesInBatch": 2},` +
+				`{"index": 3, "sum": 15, "framesInBatch": 2},{"index": 4, "sum": 9, "framesInBatch": 1}`
+			if got := strings.Join(out.Strings(), ","); got != want {
+				t.Errorf("out %s", got)
+			}
+			// counters and batch statistics count frames
+			n := rep.Nodes["p"]
+			if n.Ports.Inputs["in"].Records != 5 || n.Batch == nil || n.Batch.Batches != 3 || n.Batch.MaxBatchItems != 2 {
+				t.Errorf("in %+v, batch %+v", n.Ports.Inputs["in"], n.Batch)
+			}
+			empty()
+		})
+	}
+}
+
+// Node.js as a batch script (`type: script, language: node`), in both
+// delivery modes: order, counts and one-to-one hold over many small batches.
+func TestBatchNodeScript(t *testing.T) {
+	if _, err := osexec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	scripts := map[string]string{
+		"lines": `const rl = require('node:readline').createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => { const xs = JSON.parse(line); process.stdout.write(JSON.stringify(xs.map((x) => ({ x, n: xs.length }))) + '\n'); });
+`,
+		"file": `const fs = require('node:fs');
+const cfg = JSON.parse(fs.readFileSync(process.env.OPENFLANGE_CONFIG, 'utf8'));
+if (cfg.batch.delivery !== 'file') process.exit(3);
+const rl = require('node:readline').createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const req = JSON.parse(line);
+  const xs = fs.readFileSync(req.input, 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
+  if (xs.length !== req.items) process.exit(4);
+  fs.writeFileSync(req.output, xs.map((x) => JSON.stringify({ x, n: xs.length }) + '\n').join(''));
+  process.stdout.write('{"ok":true}\n');
+});
+`,
+	}
+	for delivery, script := range scripts {
+		t.Run(delivery, func(t *testing.T) {
+			_, empty := privateTmp(t)
+			dir := pipeDir(t, "id: p\ncardinality: one-to-one\nbatch: {maxItems: 7, maxWaitMs: 60000, delivery: "+delivery+"}\ninputs:\n  in: {}\noutputs:\n  out: {}\n"+
+				"implementation: {type: script, language: node, path: p.js}\npermissions: {subprocess: true}\n", map[string]string{"p.js": script})
+			const n = 5000
+			res := run(t, exec.New(), dir, trusted, stream.FromItems(numbers(n)...))
+			if res.err != nil || len(res.out) != n {
+				t.Fatalf("%d items, err %v", len(res.out), res.err)
+			}
+			for i, s := range res.out {
+				var o struct{ X, N int }
+				if err := json.Unmarshal([]byte(s), &o); err != nil || o.X != i || o.N < 1 || o.N > 7 {
+					t.Fatalf("item %d: %s", i, s)
+				}
+			}
+			b := res.rep.Nodes["p"].Batch
+			if b == nil || b.MaxBatchItems != 7 || b.Batches != (n+6)/7 {
+				t.Errorf("batch statistics: %+v", b)
 			}
 			empty()
 		})

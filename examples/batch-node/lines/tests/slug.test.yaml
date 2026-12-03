@@ -1,0 +1,60 @@
+# requires: node
+spec: openflange.org/test/v0.1
+tests:
+  - name: adds a slug to every record of a batch
+    grants: {subprocess: true}
+    inputs:
+      records:
+        values:
+          - {id: 1, title: "Crème Brûlée!"}
+          - {id: 2, title: "  Hello,   World  "}
+          - {id: 3}
+    expect:
+      outputs:
+        records:
+          values:
+            - {id: 1, title: "Crème Brûlée!", slug: "creme-brulee"}
+            - {id: 2, title: "  Hello,   World  ", slug: "hello-world"}
+            - {id: 3, slug: null}
+
+  - name: the same output with one record per batch
+    grants: {subprocess: true}
+    batch: {maxItems: 1, maxWaitMs: 0}
+    inputs:
+      records:
+        values:
+          - {id: 1, title: "Crème Brûlée!"}
+          - {id: 2, title: "  Hello,   World  "}
+          - {id: 3}
+    expect:
+      outputs:
+        records:
+          values:
+            - {id: 1, title: "Crème Brûlée!", slug: "creme-brulee"}
+            - {id: 2, title: "  Hello,   World  ", slug: "hello-world"}
+            - {id: 3, slug: null}
+
+  - name: the same output with two records per batch
+    grants: {subprocess: true}
+    batch: {maxItems: 2}
+    inputs:
+      records:
+        values:
+          - {id: 1, title: "Crème Brûlée!"}
+          - {id: 2, title: "  Hello,   World  "}
+          - {id: 3}
+    expect:
+      outputs:
+        records:
+          values:
+            - {id: 1, title: "Crème Brûlée!", slug: "creme-brulee"}
+            - {id: 2, title: "  Hello,   World  ", slug: "hello-world"}
+            - {id: 3, slug: null}
+
+  - name: empty input
+    grants: {subprocess: true}
+    inputs:
+      records: {values: []}
+    expect:
+      outputs:
+        records: {count: 0}

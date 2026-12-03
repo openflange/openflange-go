@@ -77,6 +77,11 @@ func batchCheck(n *adapter.Node, p *prepared, rawCommand []string) error {
 			return errs.New(errs.Unsupported, "pipe %q is in batch mode: its output %q must be application/x-ndjson, not %s", m.ID, out, mt)
 		}
 	}
+	if n.Batch.File() {
+		if err := checkBatchTmp(); err != nil {
+			return err
+		}
+	}
 	if n.Batch.File() && m.Implementation.Type == manifest.ImplExecutable {
 		p.perBatch, p.perBatchOut, _ = manifest.BatchPlaceholders(rawCommand)
 		if p.perBatch && len(p.extraOut) > 0 {
@@ -124,14 +129,42 @@ func safePath(p string) bool {
 	return p != ""
 }
 
+// checkBatchTmp verifies, before anything runs, that batch files can be kept
+// in the system's temporary directory (cli/v0.1 section 5.2, rule 3): the
+// directory must exist, be writable, and have an absolute path that needs no
+// quoting, because the path of a batch file is substituted into command
+// arguments (`{batch.input}` inside an SQL string, for example).
+func checkBatchTmp() error {
+	tmp := os.TempDir()
+	const how = "set TMPDIR to an existing, writable directory whose path consists of letters, digits and / . _ - + only, for example TMPDIR=/tmp"
+	if !filepath.IsAbs(tmp) {
+		return errs.New(errs.Unsupported, "batch file delivery cannot use the temporary directory %q: it is not an absolute path", tmp).WithHint(how)
+	}
+	if !safePath(tmp) {
+		return errs.New(errs.Unsupported, "batch file delivery cannot use the temporary directory %q: its path contains spaces or special characters", tmp).
+			WithHint("batch file paths are substituted into command arguments and must not need quoting; " + how)
+	}
+	st, err := os.Stat(tmp)
+	if err != nil || !st.IsDir() {
+		return errs.New(errs.Unsupported, "batch file delivery cannot use the temporary directory %q: it does not exist or is not a directory", tmp).WithHint(how)
+	}
+	probe, err := os.MkdirTemp(tmp, "openflange-probe-")
+	if err != nil {
+		return errs.New(errs.Unsupported, "batch file delivery cannot use the temporary directory %q: it is not writable", tmp).WithHint(how)
+	}
+	_ = os.Remove(probe)
+	return nil
+}
+
 func newBatchFiles(parent string, limit int64) (*batchFiles, error) {
 	dir := filepath.Join(parent, "batch")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return nil, errs.New(errs.Runtime, "cannot create the directory for batch files")
-	}
 	if !safePath(dir) {
-		return nil, errs.New(errs.Unsupported, "the temporary directory has a path with spaces or special characters, which batch file delivery does not support").
-			WithHint("set TMPDIR to a directory with a plain path")
+		return nil, errs.New(errs.Unsupported, "batch file delivery cannot use the temporary directory %q: its path contains spaces or special characters", os.TempDir()).
+			WithHint("set TMPDIR to a directory whose path consists of letters, digits and / . _ - + only, for example TMPDIR=/tmp")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return nil, errs.New(errs.Runtime, "cannot create the directory for batch files in the temporary directory").
+			WithHint("check that TMPDIR is writable and has free space")
 	}
 	if limit <= 0 {
 		limit = DefaultMaxBatchFileBytes

@@ -19,6 +19,7 @@ go build -o openflange ./cmd/openflange && export PATH="$PWD:$PATH"
 | [`batch-starlark/`](batch-starlark) | What does a pipe in batch mode look like (`process_batch`)? | none | verified |
 | [`batch-python/`](batch-python) | How does a Python process receive a batch per line instead of a record per line? | python3 | verified |
 | [`batch-r/`](batch-r) | How do I run vectorised R over batches — as array lines or as batch files? | Rscript + jsonlite | verified |
+| [`batch-node/`](batch-node) | How does a Node.js process receive batches — as array lines or as batch files? | Node.js | verified |
 | [`batch-file-duckdb/`](batch-file-duckdb) | Can a file-in/file-out tool be a pipe with no glue code (one process per batch)? | duckdb CLI | verified |
 | [`npm-package/`](npm-package) | How do I ship a pipe as an npm package? | Node.js | verified |
 | [`npm-wrapper/`](npm-wrapper) | How do I wrap a library that is already on npm, safely pinned? | Node.js, npm (network once) | verified |
