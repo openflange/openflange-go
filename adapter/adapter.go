@@ -430,7 +430,7 @@ func (r *Registry) Capabilities() Capabilities {
 	defer r.mu.RUnlock()
 	c := Capabilities{
 		Specs: []string{manifest.Spec, "openflange.org/pipeline/v0.1", "openflange.org/cli/v0.1",
-			"openflange.org/lock/v0.1", "openflange.org/test/v0.1", "openflange.org/std/v0.1", "openflange.org/registry/v0.1"},
+			"openflange.org/http/v0.1", "openflange.org/lock/v0.1", "openflange.org/test/v0.1", "openflange.org/std/v0.1", "openflange.org/registry/v0.1"},
 		Features: map[string]bool{}, References: map[string]bool{},
 	}
 	for _, a := range r.adapters {

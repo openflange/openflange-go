@@ -376,33 +376,76 @@ type Remote struct {
 const MaxDefinitionBytes = 1 << 20
 
 // FetchRemote fetches and validates the definition of a remote HTTP pipe
-// (`GET {base}/pipes/{id}`) with bounded, SSRF-safe HTTP. It is used to lock
-// remote pipes; executing them needs the HTTP Pipe Protocol adapter.
+// (`GET {base}/pipes/{id}`) with bounded, SSRF-safe HTTP. The returned
+// manifest is the contract as the server describes it; Resolve turns it into
+// a pipe that the HTTP Pipe Protocol adapter executes on that server.
 func (r *Resolver) FetchRemote(ctx context.Context, rawURL string) (*Remote, error) {
-	pr, err := ParseRef(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if pr.Kind != HTTP {
-		return nil, errs.New(errs.Ref, "%q is not a remote pipe URL", rawURL)
-	}
 	if !r.AllowNetwork {
 		return nil, errs.New(errs.Unsupported, "remote pipe %s cannot be fetched: network access is disabled", rawURL).WithHint("%s", networkHint)
 	}
+	return r.fetchRemote(ctx, rawURL)
+}
+
+// RemoteBase splits a remote pipe URL (`{base}/pipes/{id}`) into the server
+// base URL, the pipe id and the server's host and host:port.
+func RemoteBase(rawURL string) (base, id, host, hostport string, err error) {
+	pr, err := ParseRef(rawURL)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	if pr.Kind != HTTP {
+		return "", "", "", "", errs.New(errs.Ref, "%q is not a remote pipe URL", rawURL)
+	}
+	u, perr := safehttp.CheckURL(rawURL)
+	if perr != nil {
+		return "", "", "", "", errs.New(errs.Ref, "%s", errs.As(perr, errs.Ref).Message)
+	}
+	trimmed := strings.TrimSuffix(rawURL, "/")
+	base = strings.TrimSuffix(trimmed, "/pipes/"+pr.PipeID)
+	return base, pr.PipeID, strings.ToLower(u.Hostname()), safehttp.HostPort(u), nil
+}
+
+func (r *Resolver) fetchRemote(ctx context.Context, rawURL string) (*Remote, error) {
+	_, pipeID, _, hostport, err := RemoteBase(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	pr := Ref{PipeID: pipeID}
 	timeout := r.Timeout
 	if timeout <= 0 || timeout > 30*time.Second {
 		timeout = 30 * time.Second
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := safehttp.New(safehttp.Options{Timeout: timeout, MaxBytes: MaxDefinitionBytes})
-	body, _, err := c.Get(cctx, rawURL, map[string][]string{"Accept": {"application/json"}})
+	header := map[string][]string{"Accept": {"application/json"}}
+	token := ""
+	if r.Credentials != nil {
+		token, _ = r.Credentials(hostport)
+	}
+	if token != "" {
+		// CheckURL admits plain http for loopback only, so the credential
+		// never travels in clear text to another host
+		header["Authorization"] = []string{"Bearer " + token}
+	}
+	// a request that carries a credential follows no redirect at all
+	c := safehttp.New(safehttp.Options{Timeout: timeout, MaxBytes: MaxDefinitionBytes, NoRedirects: token != ""})
+	defer c.CloseIdleConnections()
+	body, resp, err := c.Get(cctx, rawURL, header)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		e := errs.As(err, errs.Runtime)
-		return nil, errs.New(errs.Ref, "cannot fetch the definition of remote pipe %s: %s", rawURL, e.Message)
+		out := errs.New(errs.Ref, "cannot fetch the definition of remote pipe %s: %s", rawURL, e.Message)
+		if resp != nil && resp.StatusCode == 401 {
+			out = errs.New(errs.Permission, "the server of remote pipe %s requires a bearer token (HTTP 401)", rawURL).
+				WithHint("pass `--credential %s=<SECRET_REF>`; SECRET_REF names an environment variable of the runner that holds the token", hostport)
+			if token != "" {
+				out = errs.New(errs.Permission, "the server of remote pipe %s rejected the credential (HTTP 401)", rawURL).
+					WithHint("check the secret given with `--credential %s=...`; its value is never shown", hostport)
+			}
+		}
+		return nil, out
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()

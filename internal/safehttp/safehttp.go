@@ -103,6 +103,13 @@ type Options struct {
 	// AllowHost, when set, must approve every host:port contacted (initial
 	// request and redirects). Used to enforce network grants.
 	AllowHost func(hostport string) bool
+	// HeaderTimeout bounds the wait for response headers once the request
+	// has been written (default 30 s); <0 disables it, for streaming
+	// requests whose response only arrives when a long body has ended.
+	HeaderTimeout time.Duration
+	// NoRedirects makes every redirect an error (requests that carry
+	// credentials or a streaming body).
+	NoRedirects bool
 }
 
 // Client is an SSRF-safe HTTP client.
@@ -138,13 +145,22 @@ func New(o Options) *Client {
 			}
 			return nil
 		}}
+		headerTimeout := o.HeaderTimeout
+		if headerTimeout == 0 {
+			headerTimeout = 30 * time.Second
+		} else if headerTimeout < 0 {
+			headerTimeout = 0
+		}
 		tr := &http.Transport{Proxy: nil, DialContext: d.DialContext, TLSHandshakeTimeout: 10 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}
+			ResponseHeaderTimeout: headerTimeout, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true}
 		hc := &http.Client{Transport: tr}
 		if o.Timeout > 0 {
 			hc.Timeout = o.Timeout
 		}
 		hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if o.NoRedirects {
+				return errors.New("redirect refused: this request does not follow redirects")
+			}
 			if len(via) >= maxRedirects {
 				return errors.New("too many redirects")
 			}
@@ -220,6 +236,12 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		return nil, errs.New(code, "request to %s failed: %s", u.Host, msg)
 	}
 	return resp, nil
+}
+
+// CloseIdleConnections closes connections that are kept alive but unused.
+func (c *Client) CloseIdleConnections() {
+	c.public.CloseIdleConnections()
+	c.loopback.CloseIdleConnections()
 }
 
 // Get fetches a URL fully into memory, bounded by Options.MaxBytes. Non-2xx

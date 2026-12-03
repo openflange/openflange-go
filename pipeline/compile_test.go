@@ -13,6 +13,7 @@ import (
 	"go.uber.org/goleak"
 
 	openflange "github.com/openflange/openflange-go"
+	"github.com/openflange/openflange-go/adapter/exec"
 	"github.com/openflange/openflange-go/errs"
 	"github.com/openflange/openflange-go/manifest"
 	"github.com/openflange/openflange-go/pipeline"
@@ -569,9 +570,17 @@ permissions: {subprocess: true}
 	if find(l, errs.Unsupported) == nil {
 		t.Errorf("requires: want E_UNSUPPORTED, got %v", l)
 	}
-	_, l = compile(t, root, "m.yaml", openflange.CompileOptions{Trusted: true})
-	if e := find(l, errs.Unsupported); e == nil || !strings.Contains(e.Message, "lookup") {
-		t.Errorf("multi-port: want E_UNSUPPORTED naming the port, got %v", l)
+	// additional ports are served by the loopback endpoint transport …
+	if _, l = compile(t, root, "m.yaml", openflange.CompileOptions{Trusted: true}); len(l) != 0 {
+		t.Errorf("multi-port with the default transport: %v", l)
+	}
+	// … and refused when a runner is built without one
+	eng := openflange.New()
+	eng.Registry.Register(&exec.Adapter{})
+	eng.Resolver = &pipeline.BasicResolver{Registry: eng.Registry, Root: root}
+	_, err := eng.Compile(context.Background(), filepath.Join(root, "m.yaml"), openflange.CompileOptions{Trusted: true})
+	if e := find(errs.Flatten(err, errs.Manifest), errs.Unsupported); e == nil || !strings.Contains(e.Message, "lookup") {
+		t.Errorf("multi-port without a transport: want E_UNSUPPORTED naming the port, got %v", err)
 	}
 }
 

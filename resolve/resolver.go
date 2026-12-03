@@ -47,6 +47,13 @@ type Resolver struct {
 	NpmPath, GitPath string
 	// Timeout bounds one fetch (default DefaultTimeout).
 	Timeout time.Duration
+	// Offline forbids every network request, including the fetch of a remote
+	// pipe's definition that a locked run otherwise performs (lock/v0.1 §6).
+	Offline bool
+	// Credentials returns the bearer token for the server of a remote pipe,
+	// identified by its lower-case "host:port". May be nil. Tokens are only
+	// ever sent over HTTPS (or to loopback) and never across a redirect.
+	Credentials func(hostport string) (token string, ok bool)
 	// Warn receives non-fatal messages (deprecations, references resolved
 	// outside the lockfile). May be nil; calls may be concurrent.
 	Warn func(msg string)
@@ -191,8 +198,10 @@ func (r *Resolver) pin(key string, md mode) *Dependency {
 
 // Resolve implements pipeline.Resolver. With Locked set, the reference must
 // be in the lockfile and its content must match the locked integrity.
-// Remote HTTP pipes are refused with E_UNSUPPORTED: they can be referenced
-// and locked, but this build has no adapter to execute them.
+// A remote HTTP pipe (`https://host/base/pipes/<id>`) resolves to its served
+// definition, bound to an `http` implementation on that server; a locked run
+// still fetches the definition, because its integrity is what the lockfile
+// pins (lock/v0.1 §6).
 func (r *Resolver) Resolve(ctx context.Context, ref, fromDir string) (*pipeline.Resolved, error) {
 	o, err := r.resolveMemo(ctx, ref, fromDir, mode{locked: r.Locked})
 	if err != nil {
@@ -269,18 +278,29 @@ func (r *Resolver) resolve(ctx context.Context, ref, fromDir string, md mode) (*
 	case Registry:
 		o, err = r.resolveRegistry(ctx, pr, fromDir, pin, md)
 	case HTTP:
-		if !md.forLock {
-			return nil, errs.New(errs.Unsupported, "remote HTTP pipes can be referenced and locked, but executing them requires the HTTP Pipe Protocol adapter, which is not part of this build yet").
-				WithHint("%s is a remote pipe; run it with a runner that includes the HTTP adapter", ref)
+		if !r.AllowNetwork && (!md.locked || r.Offline) {
+			return nil, errs.New(errs.Unsupported, "remote pipe %s cannot be used: network access is disabled", ref).
+				WithHint("a remote pipe runs on its server; drop --offline to use it")
 		}
-		rem, ferr := r.FetchRemote(ctx, ref)
+		rem, ferr := r.fetchRemote(ctx, ref)
 		if ferr != nil {
 			return nil, ferr
 		}
-		o = &outcome{res: &pipeline.Resolved{Manifest: rem.Manifest, Location: ref},
+		base, id, host, hostport, berr := RemoteBase(ref)
+		if berr != nil {
+			return nil, berr
+		}
+		// The served definition is the contract. Its implementation and
+		// permissions describe the server's side; on this side the pipe is an
+		// HTTP session with that server, which needs `network` and
+		// `remoteData` for its host.
+		m := *rem.Manifest
+		m.Implementation = manifest.Implementation{Type: manifest.ImplHTTP, URL: base, Pipe: id}
+		m.Permissions = manifest.Permissions{Network: []string{hostport}, RemoteData: []string{host}}
+		o = &outcome{res: &pipeline.Resolved{Manifest: &m, Location: ref},
 			dep: Dependency{Resolved: ref, Version: rem.Manifest.Version, Revision: rem.Revision, Integrity: rem.Integrity}}
-		if pin != nil && pin.Revision != "" && rem.Revision != pin.Revision {
-			r.warn("remote pipe %s now reports revision %q (locked: %q)", ref, rem.Revision, pin.Revision)
+		if pin != nil && pin.Revision != rem.Revision {
+			r.warn("remote pipe %s now reports revision %q (locked: %q): the server was redeployed since the lockfile was written", ref, rem.Revision, pin.Revision)
 		}
 	case Pypi, Cran, Oci:
 		return nil, errs.New(errs.Unsupported, "%s: distributions are recognised but not installable by v0.1 runners (reference %q)", pr.Kind, ref).

@@ -220,7 +220,7 @@ func TestStdAndUnsupported(t *testing.T) {
 		}
 	}
 	_, err = r.Resolve(ctx, "https://pipes.example.com/pipes/geocode", root)
-	if e := errs.As(err, ""); e == nil || e.Code != errs.Unsupported || !strings.Contains(e.Message, "HTTP Pipe Protocol adapter") {
+	if e := errs.As(err, ""); e == nil || e.Code != errs.Unsupported || !strings.Contains(e.Message, "network access is disabled") {
 		t.Errorf("remote: %v", err)
 	}
 	// registry reference without a configured index

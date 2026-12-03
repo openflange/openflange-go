@@ -1,7 +1,7 @@
 // Package openflange wires the OpenFlange reference implementation together:
 // an Engine owns an adapter registry preloaded with the standard library and
-// the default adapters (Starlark, executable, composite), compiles pipes and
-// pipelines into plans and runs them.
+// the default adapters (Starlark, executable, composite, HTTP Pipe Protocol
+// client), compiles pipes and pipelines into plans and runs them.
 //
 //	eng := openflange.New()
 //	plan, err := eng.Compile(ctx, "./examples/email/normalize-and-mask-email", openflange.CompileOptions{})
@@ -21,6 +21,7 @@ import (
 	"github.com/openflange/openflange-go/adapter"
 	"github.com/openflange/openflange-go/adapter/composite"
 	"github.com/openflange/openflange-go/adapter/exec"
+	"github.com/openflange/openflange-go/adapter/httppipe"
 	"github.com/openflange/openflange-go/adapter/starlark"
 	"github.com/openflange/openflange-go/manifest"
 	"github.com/openflange/openflange-go/pipeline"
@@ -50,6 +51,10 @@ func New() *Engine {
 	reg.Register(starlark.New())
 	reg.Register(exec.New())
 	reg.Register(composite.New())
+	reg.Register(httppipe.New())
+	reg.SetFeature("cli-endpoints", true) // additional ports of executables over loopback HTTP
+	reg.SetFeature("http-client", true)   // `type: http` pipes and https:// pipe references
+	reg.SetFeature("http-server", true)   // package httpserver / `openflange serve`
 	return &Engine{Registry: reg, Resolver: &pipeline.BasicResolver{Registry: reg}}
 }
 

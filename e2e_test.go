@@ -69,22 +69,29 @@ func TestBranchingBroadcast(t *testing.T) {
 	}
 }
 
-// TestExamples runs the portable tests shipped with the examples.
+// TestExamples runs the portable tests of the examples that need nothing but
+// this module. The examples that need other tools or a running server (R,
+// DuckDB, Python, npm, …) are run by examples/examples_test.go, which skips
+// what the machine lacks.
 func TestExamples(t *testing.T) {
 	eng := openflange.New()
-	sum, err := pipetest.Run(context.Background(), "examples", pipetest.Options{Registry: eng.Registry, Resolver: eng.Resolver, EvalExpr: openflange.EvalExpr})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sum.Results) == 0 {
-		t.Fatal("no example tests found")
-	}
-	for _, r := range sum.Results {
-		if !r.Passed {
-			for _, f := range r.Failures {
-				t.Errorf("%s › %s: [%s] %s\n%s", r.File, r.Name, f.Port, f.Message, f.Diff)
+	total := 0
+	for _, dir := range []string{"examples/email", "examples/starlark-transform"} {
+		sum, err := pipetest.Run(context.Background(), dir, pipetest.Options{Registry: eng.Registry, Resolver: eng.Resolver, EvalExpr: openflange.EvalExpr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range sum.Results {
+			if !r.Passed {
+				for _, f := range r.Failures {
+					t.Errorf("%s › %s: [%s] %s\n%s", r.File, r.Name, f.Port, f.Message, f.Diff)
+				}
 			}
 		}
+		total += len(sum.Results)
 	}
-	t.Logf("%d example tests, %d passed", len(sum.Results), sum.Passed)
+	if total == 0 {
+		t.Fatal("no example tests found")
+	}
+	t.Logf("%d example tests", total)
 }
