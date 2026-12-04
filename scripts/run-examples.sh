@@ -6,6 +6,7 @@
 #   scripts/run-examples.sh              # builds openflange, runs everything it can
 #   OPENFLANGE=/path/to/openflange scripts/run-examples.sh
 #   OPENFLANGE_EXAMPLES_OFFLINE=1 scripts/run-examples.sh   # never touch the network
+#   OPENFLANGE_EXAMPLES_REQUIRE_ALL=1 scripts/run-examples.sh  # a skip fails (CI)
 #
 # Runs `openflange validate` on every examples/**/OPENFLANGE.md and
 # `openflange test` on every examples/**/*.test.yaml. An example whose
@@ -17,7 +18,8 @@
 # Known requirements: Rscript, duckdb, node, node_modules, python3, go,
 # multi-port, http-client, server.
 #
-# Exit status: 0 nothing failed (skips allowed), 1 something failed.
+# Exit status: 0 nothing failed (skips allowed, unless
+# OPENFLANGE_EXAMPLES_REQUIRE_ALL=1), 1 something failed.
 set -u
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -200,4 +202,8 @@ done <"$tmp/tests"
 say
 say "examples: $passed passed, $failed failed, $skipped skipped"
 [ "$skipped" -gt 0 ] && say "skipped checks did NOT run; they are not passes."
+if [ "$skipped" -gt 0 ] && [ "${OPENFLANGE_EXAMPLES_REQUIRE_ALL:-}" = 1 ]; then
+  say "OPENFLANGE_EXAMPLES_REQUIRE_ALL=1: $skipped skipped check(s) count as failures."
+  exit 1
+fi
 [ "$failed" -eq 0 ]

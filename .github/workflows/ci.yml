@@ -1,4 +1,3 @@
-# Not executed yet: the repository is local-only at the time of writing.
 name: ci
 on:
   push:
@@ -6,20 +5,71 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # Runtimes the examples need, pinned to the versions the examples were
+  # verified with (see each example's README / DESCRIPTION / OPENFLANGE.md).
+  DUCKDB_VERSION: v2.0.1
+  DUCKDB_SHA256: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+  R_VERSION: 4.5.3
+  JSONLITE_VERSION: 2.0.0
+  # A dated Posit Package Manager snapshot: jsonlite resolves to exactly
+  # JSONLITE_VERSION (checked below), as a prebuilt binary for this runner.
+  R_REPO: https://packagemanager.posit.co/cran/__linux__/noble/2026-12-01
+  # Every example must run in CI: a missing runtime fails the build instead
+  # of skipping (examples/examples_test.go, scripts/run-examples.sh).
+  OPENFLANGE_EXAMPLES_REQUIRE_ALL: "1"
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: openflange/spec
           path: spec-checkout
       - name: Place the spec repository beside this one (conformance fixtures)
         run: mv spec-checkout ../spec
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      # ---- runtimes for the examples --------------------------------------
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13.18"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.23.0"
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ env.R_VERSION }}
+      - name: Install jsonlite (R)
+        run: |
+          Rscript --vanilla -e "install.packages('jsonlite', repos = Sys.getenv('R_REPO'))"
+          Rscript --vanilla -e "v <- as.character(packageVersion('jsonlite')); if (v != Sys.getenv('JSONLITE_VERSION')) stop('jsonlite ', v, ' installed, want ', Sys.getenv('JSONLITE_VERSION'))"
+      - name: Install the DuckDB CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/duckdb"
+          curl -fsSL -o "$RUNNER_TEMP/duckdb.tar.gz" \
+            "https://github.com/duckdb/duckdb/releases/download/$DUCKDB_VERSION/duckdb-cli-linux-amd64.tar.gz"
+          echo "$DUCKDB_SHA256  $RUNNER_TEMP/duckdb.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/duckdb.tar.gz" -C "$RUNNER_TEMP/duckdb"
+          echo "$RUNNER_TEMP/duckdb" >> "$GITHUB_PATH"
+      - name: Install the npm-wrapper example's pinned dependency
+        working-directory: examples/npm-wrapper
+        run: npm ci --ignore-scripts
+      - name: Runtime versions
+        run: |
+          go version
+          python3 --version
+          node --version
+          npm --version
+          Rscript --vanilla -e 'cat(R.version.string, "/ jsonlite", as.character(packageVersion("jsonlite")), "\n")'
+          duckdb -no-init -c 'SELECT version()'
+          curl --version | head -n 1
+          jq --version
+
+      # ---- checks ------------------------------------------------------------
       - name: Format
         run: test -z "$(gofmt -l .)"
       - name: Build
@@ -36,4 +86,16 @@ jobs:
         run: |
           out=$(printf '"Alice@Example.COM"\n' | go run ./cmd/openflange run ./examples/email/normalize-and-mask-email)
           test "$out" = '"a***e@example.com"'
+          go build -o examples/go-multiport-validate/bin/validate-email ./examples/go-multiport-validate
+          # examples/python-http-enrich talks to its server on 127.0.0.1:8765.
+          python3 examples/python-http-enrich/server.py > "$RUNNER_TEMP/server.log" 2>&1 &
+          server=$!
+          trap 'kill $server 2>/dev/null' EXIT
+          for i in $(seq 50); do
+            curl -fsS -o /dev/null http://127.0.0.1:8765/pipes && break
+            kill -0 $server || { cat "$RUNNER_TEMP/server.log"; exit 1; }
+            sleep 0.1
+          done
           go run ./cmd/openflange test ./examples
+      - name: Examples script (no skips allowed)
+        run: scripts/run-examples.sh
