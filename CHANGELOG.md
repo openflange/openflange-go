@@ -8,6 +8,8 @@ release may break the library API, the command line and the file formats.
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-04
+
 ### Changed
 
 - A connected additional input that a subprocess pipe never fetches from
@@ -36,6 +38,23 @@ release may break the library API, the command line and the file formats.
   unbound optional outputs are disconnected before the real compile.
 - A flaky test: with `maxWaitMs: 0` the last batch counts as a wait flush or
   an end-of-input flush depending on timing; `TestBatchFlag` accepts both.
+- CI was red on every commit since before v0.0.1: the end-to-end step ran
+  `openflange test ./examples` on a runner without the examples' runtimes,
+  so 37 of 144 tests failed (`E_UNSUPPORTED`: `duckdb` / `Rscript` not on
+  PATH; npm-wrapper's dependency not installed; python-http-enrich's server
+  not started). CI now installs pinned runtimes — DuckDB 2.0.1 (checksum
+  verified), R 4.5.3 with jsonlite 2.0.0, Node.js 24.23.0 with
+  `npm ci --ignore-scripts` for npm-wrapper, Python 3.13.18 — builds the Go
+  multi-port example, starts the HTTP example's server, and runs every
+  example for real. No assertion was weakened and nothing is skipped: the
+  language-model examples already use their mock providers; the tests of
+  the real-model ones (Anthropic, Ollama) only check the permission refusal
+  and never call a model.
+- `go test ./examples/...` and `scripts/run-examples.sh` accept
+  `OPENFLANGE_EXAMPLES_REQUIRE_ALL=1`: a missing runtime then fails instead
+  of skipping. CI sets it.
+- CI uses `actions/checkout@v7` and `actions/setup-go@v7` (Node.js 24); the
+  Node.js 20 deprecation warning is gone.
 
 ## [0.0.1] - 2026-12-03
 
@@ -90,5 +109,6 @@ out, not for production.
   (`go install github.com/openflange/openflange-go/cmd/openflange@v0.0.1`)
   and `0.0.1` for development builds.
 
-[Unreleased]: https://github.com/openflange/openflange-go/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/openflange/openflange-go/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/openflange/openflange-go/releases/tag/v0.0.2
 [0.0.1]: https://github.com/openflange/openflange-go/releases/tag/v0.0.1
