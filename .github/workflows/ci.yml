@@ -44,9 +44,13 @@ jobs:
         with:
           r-version: ${{ env.R_VERSION }}
       - name: Install jsonlite (R)
+        # Into R's own library, not the user library setup-r points
+        # R_LIBS_USER at: the runner starts pipes with only PATH, HOME, LANG
+        # and TMPDIR (adapter/exec), so R_LIBS_USER never reaches Rscript.
+        # The check runs in that same minimal environment.
         run: |
-          Rscript --vanilla -e "install.packages('jsonlite', repos = Sys.getenv('R_REPO'))"
-          Rscript --vanilla -e "v <- as.character(packageVersion('jsonlite')); if (v != Sys.getenv('JSONLITE_VERSION')) stop('jsonlite ', v, ' installed, want ', Sys.getenv('JSONLITE_VERSION'))"
+          sudo "$(command -v Rscript)" --vanilla -e "install.packages('jsonlite', lib = .Library, repos = '$R_REPO')"
+          env -i PATH="$PATH" HOME="$HOME" Rscript --vanilla -e "v <- as.character(packageVersion('jsonlite')); if (v != '$JSONLITE_VERSION') stop('jsonlite ', v, ' installed, want $JSONLITE_VERSION')"
       - name: Install the DuckDB CLI
         run: |
           mkdir -p "$RUNNER_TEMP/duckdb"
@@ -64,7 +68,7 @@ jobs:
           python3 --version
           node --version
           npm --version
-          Rscript --vanilla -e 'cat(R.version.string, "/ jsonlite", as.character(packageVersion("jsonlite")), "\n")'
+          env -i PATH="$PATH" HOME="$HOME" Rscript --vanilla -e 'cat(R.version.string, "/ jsonlite", as.character(packageVersion("jsonlite")), "\n")'
           duckdb -no-init -c 'SELECT version()'
           curl --version | head -n 1
           jq --version
