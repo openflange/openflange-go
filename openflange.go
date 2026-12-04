@@ -33,12 +33,12 @@ import (
 
 // BaseVersion is the version of this implementation as written in the
 // source: the release the code is prepared for.
-const BaseVersion = "0.0.1"
+const BaseVersion = "0.0.2"
 
 // Version is the version of this implementation: the module version from
 // the build information when the binary or the importing program was built
-// from a tagged release (`go install …/cmd/openflange@v0.0.1` reports
-// "0.0.1"), otherwise BaseVersion. Development builds — pseudo-versions,
+// from a tagged release (`go install …/cmd/openflange@v0.0.2` reports
+// "0.0.2"), otherwise BaseVersion. Development builds — pseudo-versions,
 // "(devel)", modified working trees — report BaseVersion.
 var Version = buildVersion()
 

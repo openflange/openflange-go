@@ -15,6 +15,9 @@
 // multi-port, http-client, server. Nothing here uses the network:
 // examples/npm-wrapper is skipped unless its dependency is already installed
 // (cd examples/npm-wrapper && npm ci --ignore-scripts).
+//
+// With OPENFLANGE_EXAMPLES_REQUIRE_ALL=1 (as in CI) a missing requirement
+// fails the test instead of skipping it, so every example must really run.
 package examples_test
 
 import (
@@ -41,8 +44,11 @@ type env struct {
 	missing    map[string]string
 }
 
+// requireAll reports whether a missing requirement must fail instead of skip.
+func requireAll() bool { return os.Getenv("OPENFLANGE_EXAMPLES_REQUIRE_ALL") == "1" }
+
 func TestExamples(t *testing.T) {
-	if testing.Short() {
+	if testing.Short() && !requireAll() {
 		t.Skip("examples start real interpreters (R, Node.js, Python, DuckDB); skipped with -short")
 	}
 	e := prepare(t)
@@ -51,6 +57,9 @@ func TestExamples(t *testing.T) {
 		e.require(t, "server")
 		for _, tool := range []string{"curl", "jq"} {
 			if _, err := exec.LookPath(tool); err != nil {
+				if requireAll() {
+					t.Fatalf("needs %s — %s is not on PATH (OPENFLANGE_EXAMPLES_REQUIRE_ALL is set)", tool, tool)
+				}
 				t.Skipf("needs %s — %s is not on PATH", tool, tool)
 			}
 		}
@@ -159,6 +168,9 @@ func (e *env) require(t *testing.T, needs ...string) {
 	t.Helper()
 	for _, need := range needs {
 		if reason, ok := e.missing[need]; ok {
+			if requireAll() {
+				t.Fatalf("needs %s — %s (OPENFLANGE_EXAMPLES_REQUIRE_ALL is set, so this is a failure, not a skip)", need, reason)
+			}
 			t.Skipf("needs %s — %s", need, reason)
 		}
 	}

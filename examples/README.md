@@ -46,7 +46,7 @@ uninstalled npm dependency, a runner capability) is **skipped, visibly, with
 the reason** — a skip is not a pass. With every runtime present:
 
 ```
-examples: 57 passed, 0 failed, 0 skipped
+examples: 75 passed, 0 failed, 0 skipped
 ```
 
 Without R and DuckDB, the same script reports for example:
@@ -56,6 +56,10 @@ SKIP  test      examples/r-summary/tests/r-summary.test.yaml — needs Rscript �
 ```
 
 A test file says what it needs on its first line (`# requires: Rscript, python3`).
+With `OPENFLANGE_EXAMPLES_REQUIRE_ALL=1` (both the script and `go test`) a
+missing runtime is a failure instead of a skip; CI sets it and installs every
+runtime (DuckDB 2.0.1, R 4.5.3 + jsonlite 2.0.0, Node.js 24, Python 3.13), so
+every example except the opt-in real-model ones runs there.
 
 ## Same contract, three ways
 
