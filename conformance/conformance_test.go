@@ -11,8 +11,8 @@
 // tests are skipped with a message. OPENFLANGE_CONFORMANCE_DIR overrides the
 // default too. A directory given explicitly (-spec-dir or
 // OPENFLANGE_CONFORMANCE_DIR) that does not exist fails the tests instead,
-// and so does a fixture directory that yields no cases: a wrong path must
-// never pass as a skip.
+// and so does a fixture directory that yields no cases or only skipped
+// cases: a wrong path must never pass as a skip.
 package conformance
 
 import (
@@ -137,11 +137,15 @@ func cases(t *testing.T, dir string) []string {
 	return out
 }
 
-// requireCases fails the test when a fixture directory yielded no cases.
+// requireCases fails the test when a fixture directory yielded no cases, or
+// when every case was skipped: either way nothing was checked.
 func requireCases(t *testing.T, ty *tally, root string) {
 	t.Helper()
 	if ty.total == 0 {
 		t.Fatalf("no %s conformance cases found under %s: wrong -spec-dir?", ty.name, root)
+	}
+	if ty.skip == ty.total {
+		t.Fatalf("all %d %s conformance cases under %s were skipped: nothing was checked", ty.total, ty.name, root)
 	}
 }
 
