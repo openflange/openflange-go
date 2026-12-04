@@ -1,12 +1,18 @@
 // Package conformance runs the portable OpenFlange conformance fixtures of
 // the specification repository against this implementation.
 //
-//	go test ./conformance -spec-dir ../spec/conformance -v
+//	go test ./conformance -spec-dir ../../spec/conformance -v
+//
+// The path is relative to this package's directory (go test runs there), so
+// from the repository root it is ../../spec/conformance, not ../spec/….
 //
 // The default fixture directory is ../../spec/conformance relative to this
 // package (a sibling checkout of the spec repository); when it is absent the
 // tests are skipped with a message. OPENFLANGE_CONFORMANCE_DIR overrides the
-// default too.
+// default too. A directory given explicitly (-spec-dir or
+// OPENFLANGE_CONFORMANCE_DIR) that does not exist fails the tests instead,
+// and so does a fixture directory that yields no cases: a wrong path must
+// never pass as a skip.
 package conformance
 
 import (
@@ -35,10 +41,15 @@ func fixtureDir(t *testing.T) string {
 	if dir == "" {
 		dir = os.Getenv("OPENFLANGE_CONFORMANCE_DIR")
 	}
-	if dir == "" {
+	explicit := dir != ""
+	if !explicit {
 		dir = filepath.Join("..", "..", "spec", "conformance")
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		if explicit {
+			wd, _ := os.Getwd()
+			t.Fatalf("conformance fixtures not found at %s (relative to %s, the package directory go test runs in)", dir, wd)
+		}
 		t.Skipf("conformance fixtures not found at %s; pass -spec-dir <path> (the spec repository's conformance directory)", dir)
 	}
 	abs, _ := filepath.Abs(dir)
@@ -126,6 +137,14 @@ func cases(t *testing.T, dir string) []string {
 	return out
 }
 
+// requireCases fails the test when a fixture directory yielded no cases.
+func requireCases(t *testing.T, ty *tally, root string) {
+	t.Helper()
+	if ty.total == 0 {
+		t.Fatalf("no %s conformance cases found under %s: wrong -spec-dir?", ty.name, root)
+	}
+}
+
 func TestManifests(t *testing.T) {
 	root := fixtureDir(t)
 	ty := &tally{name: "manifests"}
@@ -166,6 +185,7 @@ func TestManifests(t *testing.T) {
 			})
 		}
 	}
+	requireCases(t, ty, root)
 }
 
 func without(l []string, code string) []string {
@@ -220,6 +240,7 @@ func TestPipelines(t *testing.T) {
 			})
 		}
 	}
+	requireCases(t, ty, root)
 }
 
 func TestRuns(t *testing.T) {
@@ -271,6 +292,8 @@ func TestRuns(t *testing.T) {
 			fy.fail++
 		}
 	}
+	requireCases(t, fy, root)
+	requireCases(t, ty, root)
 }
 
 func TestMain(m *testing.M) {

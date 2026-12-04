@@ -83,7 +83,7 @@ jobs:
       - name: Test (race detector)
         run: go test -race ./...
       - name: Conformance
-        run: go test ./conformance -spec-dir ../spec/conformance -v
+        run: go test ./conformance -spec-dir ../../spec/conformance -v
       - name: Build without Arrow
         run: go build -tags openflange_noarrow ./...
       - name: End to end

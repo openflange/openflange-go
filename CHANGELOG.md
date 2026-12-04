@@ -53,6 +53,12 @@ release may break the library API, the command line and the file formats.
 - `go test ./examples/...` and `scripts/run-examples.sh` accept
   `OPENFLANGE_EXAMPLES_REQUIRE_ALL=1`: a missing runtime then fails instead
   of skipping. CI sets it.
+- The CI conformance step passed `-spec-dir ../spec/conformance`, which
+  `go test` resolves from the package directory, so every conformance test
+  was skipped and the step was green without running a fixture. It now
+  passes `../../spec/conformance`, and the conformance tests fail (instead of
+  skipping) when a directory given with `-spec-dir` or
+  `OPENFLANGE_CONFORMANCE_DIR` does not exist or yields no cases.
 - CI uses `actions/checkout@v7` and `actions/setup-go@v7` (Node.js 24); the
   Node.js 20 deprecation warning is gone.
 
